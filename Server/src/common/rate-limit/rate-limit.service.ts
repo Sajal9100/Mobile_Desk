@@ -25,7 +25,11 @@ export type RateLimitScope =
   | 'register:ip'
   | 'refresh:family'
   | 'nonce:ip'
-  | 'account-delete:user';
+  | 'account-delete:user'
+  // Phase 3
+  | 'device-register:user'
+  | 'realtime-ticket:device'
+  | 'push-test:device';
 
 @Injectable()
 export class RateLimitService {

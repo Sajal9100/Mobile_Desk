@@ -25,6 +25,24 @@ export type RequestOptions = {
   headers?: Record<string, string>;
 };
 
+export type DevicePayload = {
+  id: string;
+  publicId: string;
+  name: string;
+  model: string | null;
+  platform: string;
+  status: 'online' | 'offline' | 'unknown';
+  isCurrentDevice: boolean;
+  lastSeenAt: string | null;
+  createdAt: string;
+};
+
+export type RegisteredDevice = {
+  device: DevicePayload;
+  accessToken: string;
+  refreshToken: string;
+};
+
 export const DEFAULT_PASSWORD = 'correct-horse-9';
 
 let ipCounter = 0;
@@ -74,6 +92,14 @@ export class TestClient {
 
   delete(url: string, body: unknown, options: RequestOptions = {}) {
     return this.request('DELETE', url, { ...options, body });
+  }
+
+  patch(url: string, body: unknown, options: RequestOptions = {}) {
+    return this.request('PATCH', url, { ...options, body });
+  }
+
+  put(url: string, body: unknown, options: RequestOptions = {}) {
+    return this.request('PUT', url, { ...options, body });
   }
 
   async nonce(ip?: string): Promise<string> {
@@ -139,5 +165,59 @@ export class TestClient {
 
   logout(refreshToken: string, options?: RequestOptions) {
     return this.post('/api/auth/logout', { refreshToken }, options);
+  }
+
+  /**
+   * Registers this "phone" with the unbound access token of a sign-in, the way the app does in
+   * `bypass` mode: a fresh nonce, then POST /api/devices/register. `overrides` replace body fields.
+   */
+  async registerDevice(
+    accessToken: string,
+    overrides: Record<string, unknown> = {},
+  ): Promise<ApiResponse> {
+    const ip = freshIp();
+    return this.post(
+      '/api/devices/register',
+      {
+        name: 'Test Phone',
+        model: 'Pixel 9',
+        integrityToken: 'bypass-token',
+        integrityNonce: await this.nonce(ip),
+        ...overrides,
+      },
+      { token: accessToken, ip },
+    );
+  }
+
+  /** Signs up, then registers a device. Fails the test loudly if either step did not work. */
+  async signUpWithDevice(
+    overrides: Record<string, unknown> = {},
+    deviceOverrides: Record<string, unknown> = {},
+  ): Promise<
+    AuthPayload &
+      RegisteredDevice & {
+        password: string;
+        unboundAccessToken: string;
+        unboundRefreshToken: string;
+      }
+  > {
+    const user = await this.signUp(overrides);
+    return { ...user, ...(await this.registerDeviceFor(user, deviceOverrides)) };
+  }
+
+  /** Registers a device for an existing sign-in (the unbound tokens stay available as extra fields). */
+  async registerDeviceFor(
+    user: AuthPayload,
+    deviceOverrides: Record<string, unknown> = {},
+  ): Promise<RegisteredDevice & { unboundAccessToken: string; unboundRefreshToken: string }> {
+    const response = await this.registerDevice(user.accessToken, deviceOverrides);
+    if (response.status !== 201) {
+      throw new Error(`device registration failed with ${response.status}: ${response.text}`);
+    }
+    return {
+      ...response.json<RegisteredDevice>(),
+      unboundAccessToken: user.accessToken,
+      unboundRefreshToken: user.refreshToken,
+    };
   }
 }

@@ -21,6 +21,10 @@ import {
   type PlayIntegrityClient,
 } from '../../../src/modules/integrity/play-integrity.client.js';
 import { enforceEnv, jwtEnv, type Ed25519Pair } from '../../helpers/test-config.js';
+import {
+  PUBLIC_ID_GENERATOR,
+  type PublicIdGenerator,
+} from '../../../src/modules/devices/public-id.js';
 import { TestClient } from './client.js';
 
 // Needs Docker. Every test file starts its own Postgres 16 + Redis 7 so that one file cannot
@@ -52,6 +56,8 @@ export type StackOptions = {
   integrityClient?: PlayIntegrityClient;
   /** Capture every log line at trace level (for the "never logged" assertions). */
   captureLogs?: boolean;
+  /** Replace the public-id generator (to force collisions). */
+  publicIdGenerator?: PublicIdGenerator;
 };
 
 /** Applies prisma/migrations with the real Prisma CLI, exactly as `npm run prisma:deploy` does. */
@@ -115,6 +121,9 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     .useValue(logger);
   if (options.integrityClient !== undefined) {
     builder = builder.overrideProvider(PLAY_INTEGRITY_CLIENT).useValue(options.integrityClient);
+  }
+  if (options.publicIdGenerator !== undefined) {
+    builder = builder.overrideProvider(PUBLIC_ID_GENERATOR).useValue(options.publicIdGenerator);
   }
   const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(

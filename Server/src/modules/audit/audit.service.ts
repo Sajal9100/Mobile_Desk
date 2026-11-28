@@ -11,7 +11,11 @@ export type AuditEvent =
   | 'integrity_failed'
   | 'refresh_reuse_detected'
   | 'account_deleted'
-  | 'rate_limited';
+  | 'rate_limited'
+  // Phase 3
+  | 'device_registered'
+  | 'device_removed'
+  | 'realtime_flood_disconnect';
 
 /** Identifiers and codes only. Never an email, a password, a token or a nonce. */
 export type AuditFields = Record<
