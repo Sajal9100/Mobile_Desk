@@ -1,5 +1,5 @@
 ﻿import { afterAll, describe, expect, it } from 'vitest';
-import { enforceEnv, jwtEnv } from '../helpers/test-config.js';
+import { enforceEnv, fcmEnv, jwtEnv } from '../helpers/test-config.js';
 import {
   getFreePort,
   runToExit,
@@ -38,6 +38,7 @@ describe('startup refuses bad configuration (real process)', () => {
         NODE_ENV: 'production',
         APP_PUBLIC_BASE_URL: 'https://api.example.app',
         ...enforceEnv(),
+        ...fcmEnv(),
         PORT_API: 'not-a-port',
       });
       expect(output).toContain('PORT_API');
