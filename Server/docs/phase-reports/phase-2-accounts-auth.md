@@ -149,3 +149,9 @@ Versions from `npm view` on 2026-11-27 and read back from the lockfile.
 ## NEXT PHASE
 
 Phase 3 (devices, realtime, push) once this gate is accepted. It builds on three things from this phase: the device-bound refresh family (`refresh_tokens.device_id` is already nullable), the realtime hook (`RealtimeService.disconnectUser | disconnectDevice`, called today by logout, reuse detection and account deletion) and the `did` claim of the access token. Phase 3's open decisions are unchanged (public ID length: 9 recommended in `DECISIONS.md`).
+
+## Addendum (2026-11-28, while building Phase 3): CI has run
+
+The branch was pushed and opened as **PR #5** (`server/phase-2-accounts-auth` into `main`; PR #3, the Phase 0 close-out, was already merged, so no retarget was needed). The `server-ci` workflow **passed** (run 46138259421, 3 minutes: install, Prisma generate, typecheck, lint, formatting, contract types, unit tests, integration tests, `npm audit`, gitleaks over the full history, Docker image build).
+
+That settles gate item 2 ("all tests in §7 pass in CI"). What still needs you is unchanged: the app's real login (M3 wiring), a real Play Integrity verdict, and the app team's read of `docs/DECISIONS.md` §E (PR #5 is the notification).
