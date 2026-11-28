@@ -19,6 +19,9 @@ export const ERROR_CODES = [
   'refresh_reuse_detected',
   'integrity_failed',
   'integrity_unavailable',
+  // Phase 3 (devices, realtime, push)
+  'device_not_registered',
+  'device_limit_reached',
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

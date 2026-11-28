@@ -32,8 +32,11 @@
     "@nestjs/platform-fastify": "^12.6.1",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@socket.io/redis-adapter": "^8.3.0",
+    "@socket.io/redis-emitter": "^5.1.0",
     "argon2": "^0.45.2",
     "bullmq": "^6.7.10",
+    "firebase-admin": "^14.5.1",
     "google-auth-library": "^11.3.4",
     "ioredis": "^6.1.0",
     "jose": "^6.2.18",
@@ -41,6 +44,7 @@
     "pino": "^10.4.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
+    "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },
   "overrides": {
@@ -67,6 +71,7 @@
     "openapi-typescript": "^7.13.0",
     "prettier": "^3.10.1",
     "prisma": "^7.10.1",
+    "socket.io-client": "^4.8.4",
     "testcontainers": "^12.2.2",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0",
@@ -79,6 +84,7 @@
     "prisma": false,
     "@prisma/engines": false,
     "argon2": false,
-    "msgpackr-extract": false
+    "msgpackr-extract": false,
+    "@firebase/util": false
   }
 }

@@ -29,6 +29,8 @@ export const SENSITIVE_KEYS = [
   'private_key',
   'JWT_PRIVATE_KEYS',
   'GOOGLE_SERVICE_ACCOUNT_JSON',
+  // Phase 3: devices, realtime, push (`ticket` and `fcmToken` were already listed)
+  'FCM_SERVICE_ACCOUNT_JSON',
 ] as const;
 
 export const REDACT_CENSOR = '[REDACTED]';
