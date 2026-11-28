@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { displayText } from '../../common/validation/text.js';
 import type { components } from '../../generated/openapi.js';
 
 /**
@@ -7,20 +8,12 @@ import type { components } from '../../generated/openapi.js';
  */
 
 /** Refresh tokens and nonces are 32 random bytes in base64url: exactly 43 characters. */
-const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
-
-/** Control, format (zero-width, bidi override...) and line/paragraph separator characters. */
-const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+export const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 /** Trimmed, lower-cased, at most 254 characters, a valid address. Stored and compared like this. */
 export const emailSchema = z.string().trim().toLowerCase().max(254).pipe(z.email());
 
-export const displayNameSchema = z
-  .string()
-  .trim()
-  .min(2)
-  .max(50)
-  .refine((value) => !CONTROL_OR_FORMAT.test(value));
+export const displayNameSchema = displayText(2, 50);
 
 /** 10-128 characters with at least one letter and one digit. Never trimmed or altered. */
 export const newPasswordSchema = z

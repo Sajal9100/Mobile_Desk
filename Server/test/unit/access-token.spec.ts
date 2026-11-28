@@ -14,6 +14,7 @@ import { generateEd25519, validEnv, type Ed25519Pair } from '../helpers/test-con
 
 const USER = randomUUID();
 const DEVICE = randomUUID();
+const FAMILY = randomUUID();
 
 type Fixture = { service: AccessTokenService; pair: Ed25519Pair; kid: string };
 
@@ -72,13 +73,18 @@ describe('AccessTokenService', () => {
       audience?: string;
       subject?: string;
       did?: string | null;
+      fid?: string | null;
       issuedAt?: number;
       expiresAt?: number;
       jti?: string | null;
     } = {},
   ): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
-    const jwt = new SignJWT({ did: options.did === undefined ? null : options.did })
+    const claims: Record<string, unknown> = {
+      did: options.did === undefined ? null : options.did,
+    };
+    if (options.fid !== null) claims['fid'] = options.fid ?? FAMILY;
+    const jwt = new SignJWT(claims)
       .setProtectedHeader({
         alg: options.alg ?? 'EdDSA',
         ...(options.kid === null ? {} : { kid: options.kid ?? fixture.kid }),
@@ -94,26 +100,34 @@ describe('AccessTokenService', () => {
 
   describe('a valid token', () => {
     it('signs and verifies: user id and device id come back', async () => {
-      const token = await fixture.service.sign(USER, DEVICE);
+      const token = await fixture.service.sign(USER, DEVICE, FAMILY);
       await expect(fixture.service.verify(token)).resolves.toEqual({
         userId: USER,
         deviceId: DEVICE,
+        familyId: FAMILY,
       });
     });
 
     it('carries a null device id before the device is registered', async () => {
-      const token = await fixture.service.sign(USER, null);
+      const token = await fixture.service.sign(USER, null, FAMILY);
       await expect(fixture.service.verify(token)).resolves.toEqual({
         userId: USER,
         deviceId: null,
+        familyId: FAMILY,
       });
     });
 
     it('has the claims and header the brief asks for', async () => {
-      const token = await fixture.service.sign(USER, DEVICE);
+      const token = await fixture.service.sign(USER, DEVICE, FAMILY);
       expect(decodeProtectedHeader(token)).toEqual({ alg: 'EdDSA', kid: 'k1' });
       const claims = decodeJwt(token);
-      expect(claims).toMatchObject({ sub: USER, did: DEVICE, iss: JWT_ISSUER, aud: JWT_AUDIENCE });
+      expect(claims).toMatchObject({
+        sub: USER,
+        did: DEVICE,
+        fid: FAMILY,
+        iss: JWT_ISSUER,
+        aud: JWT_AUDIENCE,
+      });
       expect(typeof claims.jti).toBe('string');
       expect(claims.exp).toBe((claims.iat ?? 0) + ACCESS_TOKEN_TTL_SECONDS);
       expect(ACCESS_TOKEN_TTL_SECONDS).toBe(900);
@@ -121,8 +135,8 @@ describe('AccessTokenService', () => {
 
     it('every token has its own jti', async () => {
       const [a, b] = await Promise.all([
-        fixture.service.sign(USER, null),
-        fixture.service.sign(USER, null),
+        fixture.service.sign(USER, null, FAMILY),
+        fixture.service.sign(USER, null, FAMILY),
       ]);
       expect(decodeJwt(a).jti).not.toBe(decodeJwt(b).jti);
     });
@@ -140,6 +154,7 @@ describe('AccessTokenService', () => {
       const unsigned = `${base64url({ alg: 'none', kid: 'k1' })}.${base64url({
         sub: USER,
         did: null,
+        fid: FAMILY,
         iss: JWT_ISSUER,
         aud: JWT_AUDIENCE,
         iat: now,
@@ -162,7 +177,7 @@ describe('AccessTokenService', () => {
     });
 
     it('a tampered payload', async () => {
-      const token = await fixture.service.sign(USER, null);
+      const token = await fixture.service.sign(USER, null, FAMILY);
       const [header, payload, signature] = token.split('.');
       const forged = base64url({ ...(decodeJwt(token) as object), sub: randomUUID() });
       expect(forged).not.toBe(payload);
@@ -205,6 +220,14 @@ describe('AccessTokenService', () => {
       await expectRejected(fixture.service, await craft({ did: 'not-a-uuid' }));
     });
 
+    it('a token without a family claim (issued before Phase 3: the app refreshes)', async () => {
+      await expectRejected(fixture.service, await craft({ fid: null }));
+    });
+
+    it('a family claim that is not a UUID', async () => {
+      await expectRejected(fixture.service, await craft({ fid: 'not-a-uuid' }));
+    });
+
     it.each([
       ['empty', ''],
       ['garbage', 'garbage'],
@@ -230,11 +253,11 @@ describe('AccessTokenService', () => {
       const oldPair = generateEd25519();
       const newPair = generateEd25519();
       const before = createService({ old: oldPair }, 'old');
-      const oldToken = await before.sign(USER, null);
+      const oldToken = await before.sign(USER, null, FAMILY);
 
       // After rotation both keys are listed and the new one is active.
       const after = createService({ old: oldPair, fresh: newPair }, 'fresh');
-      const newToken = await after.sign(USER, null);
+      const newToken = await after.sign(USER, null, FAMILY);
 
       expect(decodeProtectedHeader(newToken).kid).toBe('fresh');
       await expect(after.verify(oldToken)).resolves.toMatchObject({ userId: USER });
@@ -244,7 +267,7 @@ describe('AccessTokenService', () => {
     it('once the old key is removed, its tokens stop working', async () => {
       const oldPair = generateEd25519();
       const newPair = generateEd25519();
-      const oldToken = await createService({ old: oldPair }, 'old').sign(USER, null);
+      const oldToken = await createService({ old: oldPair }, 'old').sign(USER, null, FAMILY);
       const rotated = createService({ fresh: newPair }, 'fresh');
       await expectRejected(rotated, oldToken);
     });
