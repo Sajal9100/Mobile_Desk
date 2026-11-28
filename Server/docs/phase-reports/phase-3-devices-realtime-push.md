@@ -66,7 +66,7 @@ Added beyond the brief: devices and realtime with **Redis actually stopped** (`d
 | `npm run test:integration` (build, Testcontainers, real processes) | **299 / 299** (17 files, about 4.5 minutes; 141 at the end of Phase 2)                                                                              |
 | `docker compose up -d --build`, then both smoke scripts            | 5 services up, migration applied to the existing database; `smoke-auth` all steps; `smoke-devices` 27 PASS, 1 SKIP (push is not configured), 0 FAIL |
 | `npm audit --audit-level=high` / `--omit=dev`                      | exit 0 / **0 vulnerabilities** in what ships (the 8 moderate ones are the dev-only Testcontainers chain)                                            |
-| gitleaks 8.30.1 (pinned image), full history                       | 23 commits, **no leaks**                                                                                                                            |
+| gitleaks 8.30.1 (pinned image), full history                       | 25 commits, **no leaks**                                                                                                                            |
 | Container logs after the smoke runs                                | no token, ticket, push token, email or Bearer value; audit lines carry ids only                                                                     |
 
 ## IMPLEMENTED
