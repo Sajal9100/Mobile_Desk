@@ -79,7 +79,7 @@ UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = '<user id>' AND rev
 redis-cli DEL user-status:<user id>      # makes the suspension immediate instead of within 60 s
 ```
 
-Access tokens that were already issued stay valid for at most 15 minutes, except that the guard refuses a suspended user within 60 seconds. Record who did it and why.
+Access tokens that were already issued stay valid for at most 15 minutes, except that the guard refuses a suspended user within 60 seconds. **Open sockets** are closed at their next heartbeat (every 20 s) once the status cache entry is gone, so within about 20-80 s; this SQL does not publish a disconnect (the audited scripts of Phase 6 will). Record who did it and why.
 
 ### A legitimate user is rate limited
 
@@ -103,3 +103,56 @@ See docs/DECISIONS.md, section C, for the why. In short: the Play Console app an
 ### Redis for the worker
 
 The worker's BullMQ queue (`bull:maintenance:*`) requires Redis with `maxmemory-policy noeviction`; with an evicting policy Redis may drop queue data. The local compose Redis has no memory limit, so this only matters for ElastiCache in Phase 6.
+
+## Devices, realtime and push (Phase 3)
+
+### Smoke test a running stack
+
+```sh
+node scripts/smoke-devices.mjs http://127.0.0.1:3000 http://127.0.0.1:3001
+```
+
+Registers a throwaway user and device, opens a socket with a ticket, checks presence, the replayed ticket and the credential-in-URL refusals, the dev push (SKIP when push is not configured), removes the device and checks that its socket closes within 2 s. Needs `INTEGRITY_MODE=bypass`. Registration is limited to 5 per hour per IP.
+
+### Remove a device by hand (support, a stolen phone)
+
+The normal way is the user's own `DELETE /api/devices/{id}` from another phone: it does everything below and disconnects the sockets at once. By hand:
+
+```sql
+UPDATE devices SET revoked_at = now(), fcm_token = NULL WHERE id = '<device id>' AND revoked_at IS NULL;
+UPDATE refresh_tokens SET revoked_at = now() WHERE device_id = '<device id>' AND revoked_at IS NULL;
+```
+
+```sh
+redis-cli DEL device-status:<device id>   # its access token is refused at once instead of within 60 s
+```
+
+An open socket of that device is closed at its next heartbeat (about 20-80 s); the SQL does not publish a disconnect. Do not rotate or delete `refresh_tokens` rows of a device while its owner may be refreshing: use the SQL above, which only sets `revoked_at`.
+
+### Read presence
+
+```sh
+redis-cli ZRANGE presence:<device id> 0 -1 WITHSCORES   # member = socket id, score = its last heartbeat (ms, Redis clock)
+redis-cli GET socket:<socket id>                         # { userId, deviceId } of that socket
+redis-cli TIME                                           # "now" on the same clock
+```
+
+A device is online when at least one score is within the last 60 000 ms. Members that are older are ignored and are removed by the next connect, heartbeat or disconnect of that device; the key itself expires 60 s after the last heartbeat. After a Redis flush every connected app announces itself again at its next heartbeat (`device:presence` is sent once more).
+
+### Push does not arrive
+
+1. `POST /api/dev/push-test` answers `503`: `FCM_SERVICE_ACCOUNT_JSON` is not set on the **API** (local only; production requires it).
+2. It answers `409`: the device has no push token. The app sends it with `PUT /api/devices/{id}/push-token`.
+3. `204` but nothing on the phone: look at the worker's logs. `push token rejected by FCM, cleared` means Google says the token is dead (the app must send a new one); `push could not be delivered, giving up` carries an FCM error code and the job id (never a token). `push is disabled` means the **worker** has no credentials.
+4. The queue: `redis-cli --scan --pattern 'bull:push:*'`. Finished jobs are kept 1 h, failed ones 24 h, and hold only a device id and the payload.
+
+### Firebase setup checklist (only needed for real pushes)
+
+1. A Firebase project (it can reuse the Google Cloud project of Play Integrity). Add the Android app with its **final package name**; download `google-services.json` **for the app** (it is not a server secret, but it is not committed here either).
+2. Enable the _Firebase Cloud Messaging API (V1)_ in the Google Cloud project.
+3. Project settings, Service accounts, _Generate new private key_. The JSON goes into `FCM_SERVICE_ACCOUNT_JSON` as one line (`node -e "console.log(JSON.stringify(require('./key.json')))"`), in the secrets manager in production and in the uncommitted `.env` locally. Never in git, an image or a log. Delete the downloaded file afterwards.
+4. Install the build on a real phone, send the token, put the app in the background and call `POST /api/dev/push-test`.
+
+### Redis for realtime
+
+The realtime process uses Redis pub/sub for the Socket.IO adapter and plain keys for presence and tickets. Use one Redis node (or ElastiCache with cluster mode **disabled**): the presence scripts touch two keys at once. The push queue (`bull:push:*`) needs `maxmemory-policy noeviction`, like the maintenance queue.

@@ -134,6 +134,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   configureHttpApp(app, parsed.config, logger);
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
+  await waitForRedisReady(app);
 
   return {
     postgres,
@@ -153,6 +154,27 @@ export async function stopStack(stack: Stack | undefined): Promise<void> {
   if (stack === undefined) return;
   await stack.app.close();
   await Promise.allSettled([stack.postgres.stop(), stack.redis.stop()]);
+}
+
+/**
+ * Waits until the application's own Redis client is connected.
+ *
+ * The client connects in the background and fails fast while it has no connection (rule 9: a
+ * request that needs Redis is denied with 503, never queued). A test that sends its first request
+ * the instant the app is up can land in that window on a slow or busy machine and see a spurious
+ * 503. Production answers that window with /ready, which tells the load balancer to wait.
+ */
+export async function waitForRedisReady(
+  app: NestFastifyApplication,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const client = app.get(RedisService, { strict: false }).client;
+  const deadline = Date.now() + timeoutMs;
+  while (client.status !== 'ready') {
+    if (Date.now() > deadline)
+      throw new Error(`the application's Redis client is ${client.status}`);
+    await delay(25);
+  }
 }
 
 /** Polls until `check` returns a value that satisfies `done` (a stopped container needs a moment). */

@@ -7,7 +7,7 @@ import { getRuntimeConfig } from '../../../src/common/config/config.service.js';
 import { LOGGER } from '../../../src/common/logger.module.js';
 import { RealtimeGateway } from '../../../src/modules/realtime/gateway/realtime.gateway.js';
 import { RealtimeModule } from '../../../src/realtime.module.js';
-import type { Stack } from './stack.js';
+import { waitForRedisReady, type Stack } from './stack.js';
 
 /**
  * A real realtime process in the test's own event loop: the production `RealtimeModule` listening
@@ -33,6 +33,7 @@ export async function startRealtimeNode(stack: Stack): Promise<RealtimeNode> {
   );
   configureHttpApp(app, config, stack.logger);
   await app.listen(0, '127.0.0.1');
+  await waitForRedisReady(app);
 
   const address = app.getHttpServer().address();
   if (address === null || typeof address === 'string') throw new Error('no listening port');

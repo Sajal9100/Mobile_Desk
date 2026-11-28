@@ -1,6 +1,6 @@
-# Architecture (Phases 0 and 2)
+# Architecture (Phases 0, 2 and 3)
 
-> Stub. The full "MobileDesk — Server Architecture & Build Plan" is a separate shared document that was **not available** when Phase 0 was built; this file records only what exists in the code today and the decisions taken while building it (Phase 0: foundation; Phase 2: accounts and authentication). Reconcile the two when the document is provided.
+> Stub. The full "MobileDesk — Server Architecture & Build Plan" is a separate shared document that was **not available** when Phase 0 was built; this file records only what exists in the code today and the decisions taken while building it (Phase 0: foundation; Phase 2: accounts and authentication; Phase 3: devices, realtime and push). Reconcile the two when the document is provided.
 
 ## Processes
 
@@ -15,7 +15,7 @@
                       PostgreSQL 16              Redis 7
 ```
 
-One Docker image, three commands. Only the realtime process will hold sockets (Phase 3); the API and worker reach them through Redis (`@socket.io/redis-emitter`).
+One Docker image, three commands. Only the realtime process holds sockets; the API and worker reach them through Redis (`@socket.io/redis-emitter`, wrapped by `RealtimeService`).
 
 ## Request pipeline (HTTP processes)
 
@@ -133,8 +133,121 @@ A client is identified by `request.ip`: the socket address, or the forwarded one
 | Lower-cased email            | also enforced by a CHECK constraint                                                                                     | defence in depth; Prisma cannot model it, so it is written by hand in the migration                                                                                                |
 | Worker connections           | BullMQ gets its own Redis connections (`maxRetriesPerRequest: null`); production Redis needs `noeviction`               | BullMQ requirements, recorded for Phase 6                                                                                                                                          |
 
+## Devices, realtime and push (Phase 3)
+
+### Modules
+
+| Module                | Process                    | Owns                                                                                                         |
+| --------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `devices`             | api                        | register, list, rename, remove, push token; `DeviceStatusService` (cached "may this device act?")            |
+| `realtime` (tickets)  | api                        | `POST /api/realtime/ticket`; `TicketStore` (shared with the gateway); `RealtimeService` (forced disconnects) |
+| `realtime` (gateway)  | realtime                   | the Socket.IO server: handshake, rooms, presence, heartbeat, per-socket limits                               |
+| `realtime` (presence) | api, realtime              | `PresenceService`: the writer (gateway) and the reader (device list)                                         |
+| `push`                | api (queue), worker (send) | `PushService` queues; `PushProcessor` and `PushWorker` send through `PushClient` (FCM, or disabled)          |
+| `dev`                 | api, not in production     | `POST /api/dev/push-test`                                                                                    |
+
+The realtime process has **no controllers** except `/health` and `/ready` (a test pins this): its port has no global AuthGuard, so a controller imported there by mistake would be public. The controller-less modules (`UserStatusModule`, `DeviceStatusModule`, `PresenceModule`, `TicketStoreModule`) are what the realtime process imports from the domain modules.
+
+### Registering a device
+
+```text
+app (signed in, unbound access token)         api                                      postgres / redis
+ |  POST /api/devices/register  ------------->|  rate limit 10/h per user
+ |  integrityToken + integrityNonce           |  GETDEL nonce -> verdict (hash = device_register|nonce|userId)
+ |                                            |  tx: family lock; the caller's family must be live and unbound -> revoke it
+ |                                            |      per-user lock; fewer than 10 active devices
+ |                                            |      INSERT device (random public id; a unique violation retries the WHOLE tx, max 5)
+ |                                            |      new family bound to the device, same absolute expiry as the old one
+ |  <-- { device, accessToken(did, fid), refreshToken }
+```
+
+An access token carries `fid`, the refresh family it came from, so the server knows which family to end. The old unbound access token stays valid for the rest of its 15 minutes for endpoints that do not look at the family; it cannot register again (its family is revoked).
+
+### A removed device is dead everywhere
+
+`DELETE /api/devices/{id}` is one transaction (the device's `revoked_at`, its push token cleared, every family bound to it revoked **under the same per-family advisory lock** that refresh and logout use), then best effort: clear `device-status:{id}`, publish a disconnect. Afterwards:
+
+- the AuthGuard refuses its access token (`401`): `device-status` was cleared and the database says revoked;
+- refresh refuses its tokens (the rotation query joins `devices`), so a refresh racing the removal cannot leave a live token behind (reproduced, and mutation-tested);
+- tickets and handshakes are refused;
+- its sockets are closed through the Redis adapter on every realtime instance, normally within a second; if that publish is lost, the socket is closed at its next heartbeat (about 20-80 s).
+
+### Tickets, handshake and the socket
+
+```text
+app                                api                              realtime (any instance)             redis
+ | POST /api/realtime/ticket ----->|  device-bound token, 20/min    |                                   SET ws-ticket:{sha256(t)} EX 30
+ | <-- { ticket }                  |                                |
+ | connect (websocket only) ------------------------------------->  |  HTTP upgrade: ?token / ?access_token / ?ticket -> 403
+ |   auth: { ticket }              |                                |  GETDEL ticket -> { userId, deviceId }
+ |                                 |                                |  device and user still allowed? (cache, DB fallback)
+ |                                 |                                |  join user:{u}, device:{d}; presence; lastSeenAt
+ |                                 |                                |  look ONCE MORE after joining (closes the removal race)
+ | <-- device:presence {online}  (to every socket of the user)      |
+ | ping every 20 s (ack) ------------------------------------------>|  presence heartbeat + the allowed-check again
+```
+
+- **Identity** comes only from the ticket, which is bound to a device-bound access token. Nothing a socket sends can change who it is.
+- **Failures** are one opaque `unauthorized`; a dependency that cannot answer is `unavailable` (never open).
+- **Limits per socket** (kept in the memory of the instance that holds it): 50 events per 10 s, and more than 20 unknown or invalid events a minute, disconnect it (audit event `realtime_flood_disconnect`). Buffer 64 KB.
+- Sockets are **not** closed when the 15-minute access token expires (decision F6).
+
+### Presence
+
+`presence:{deviceId}` is a sorted set (member = socket id, score = last heartbeat in ms). Three Lua scripts (connect and heartbeat, leave, read) run on **Redis's own clock**, so several instances cannot disagree about "60 seconds ago", and "was that the last socket?" is one atomic step. A device is online while a member is newer than 60 s. Stale members (a crashed instance) are ignored and removed by the next call; the key expires 60 s after the last heartbeat. `socket:{socketId}` holds `{ userId, deviceId }` (60 s, refreshed by the heartbeat). `device:presence` events are hints sent to `user:{userId}`; `GET /api/devices` is the truth, and the app refetches it after every reconnect.
+
+### Push
+
+```text
+PushService.sendDataMessage(deviceId, payload)  ->  BullMQ queue "push" (4 attempts, exponential backoff from 1 s)
+   worker: PushProcessor.handle -> read the device's CURRENT fcm_token -> PushClient.send(token, data)
+           ok                 -> done
+           invalid token      -> compare-and-clear (only if the device still holds that token); no retry
+           anything else      -> throw, the queue retries
+```
+
+The payload is a closed list (`push.payload.ts`: `test`, and `session_request` with a session UUID); the message is data-only, high priority, 60 s TTL. A job holds ids, never the token. An FCM token is unique across devices: setting it on one device removes it from any other row, logout of a device's family clears it, and account deletion removes the account's devices.
+
+### Redis keys added (every key has a TTL)
+
+| Key                                | Purpose                                         | TTL                               |
+| ---------------------------------- | ----------------------------------------------- | --------------------------------- |
+| `ws-ticket:{sha256(ticket)}`       | single-use socket ticket `{ userId, deviceId }` | 30 s                              |
+| `presence:{deviceId}`              | sorted set: socket id to last heartbeat (ms)    | 60 s, refreshed by each heartbeat |
+| `socket:{socketId}`                | `{ userId, deviceId }` of a live socket         | 60 s, refreshed by each heartbeat |
+| `device-status:{deviceId}`         | `active` or `revoked` (guard and gateway cache) | 60 s, cleared by a removal        |
+| `rl:device-register:user:{userId}` | counter, 10 per hour                            | 1 h                               |
+| `rl:realtime-ticket:device:{id}`   | counter, 20 per minute                          | 1 min                             |
+| `rl:push-test:device:{id}`         | counter, 10 per minute                          | 1 min                             |
+| `bull:push:*`                      | the push queue (worker)                         | managed by BullMQ (no eviction!)  |
+
+The Socket.IO adapter also uses pub/sub channels (`socket.io#/#...`, `socket.io-request#/#`); channels store nothing.
+
+### Fail closed (Phase 3 additions)
+
+- **Redis down:** tickets, device registration and the dev push answer `503` (the nonce endpoint too). A handshake fails with `unavailable`; a connected socket is closed at its next heartbeat. `GET /api/devices` still answers, with `status: "unknown"`, so a lost phone can be found; rename, push token and **removal still work** (the database decides, and the guard falls back to it). No process crashes: the emitter's and the adapter's publishes are wrapped, so a rejected publish is not an unhandled rejection.
+- **Postgres down:** everything that needs it answers `503` (the guard cannot decide a device-bound token).
+- **A lost disconnect publish** is caught by the heartbeat re-check, and a handshake that races a removal is closed by the check after joining.
+
+### Phase 3 decisions and deviations from the brief
+
+| Topic                         | Decision                                                                                                   | Why                                                                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Which family a device rotates | a `fid` claim in the access token                                                                          | the brief says "rotate the caller's refresh family", but a token did not say which one it belonged to                           |
+| Device integrity token        | Standard request, action `device_register`, hash bound to the user id; the body gains `integrityNonce`     | Phase 2 chose Standard requests, which need the nonce in the body                                                               |
+| Removed device                | the guard, refresh and the gateway all check it; removal takes the family locks                            | the brief only revoked the families: the access token would have lived 15 minutes and a racing refresh could keep a token alive |
+| Public id collision           | retry the whole transaction (max 5), then 503                                                              | a unique violation aborts a Postgres transaction; retrying the unit of work is simple and correct                               |
+| Socket buffer                 | 64 KB, not 16 384                                                                                          | DECISIONS A10 (a Phase 5 SDP is up to 16 KB)                                                                                    |
+| `ticket` in the URL           | refused like `token` and `access_token`                                                                    | URLs are logged by proxies                                                                                                      |
+| Ticket key                    | `ws-ticket:{sha256(ticket)}`                                                                               | a live ticket never appears in a key name, a SLOWLOG entry or a monitoring dump                                                 |
+| `ping`                        | an optional acknowledgement callback, answered after the heartbeat is processed                            | lets the client (and the tests) know the server has finished                                                                    |
+| Push payload                  | `sendDataMessage(deviceId, payload)` takes a closed, validated payload instead of `Record<string, string>` | "only IDs and a type" is enforced by the type, not by convention                                                                |
+| Push token uniqueness         | a unique index; setting a token takes it from other rows; logout and account deletion clear it             | a phone that changed hands must never push to the previous account                                                              |
+| Socket close at token expiry  | no (revocation plus a heartbeat re-check instead)                                                          | the brief lists revocation events only; closing every 15 minutes would blink presence (DECISIONS F6)                            |
+| Registration rate limit       | 10 per hour per user, before the integrity check                                                           | protects the Play Integrity quota                                                                                               |
+
 ## Not yet decided (open)
 
-- Device public ID length: 9 or 10 digits (Phase 3).
+- Device re-attach after a re-login (a phone otherwise gets a new public ID and leaves an offline row behind): decide before Phase 4's connect-by-ID (see docs/DECISIONS.md section F).
 - Fixed lists for session end reasons and report reasons (Phase 4).
 - Request body for `POST /api/blocks` (Phase 4).
