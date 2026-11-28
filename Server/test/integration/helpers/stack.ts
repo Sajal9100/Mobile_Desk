@@ -47,6 +47,8 @@ export type Stack = {
   kid: string;
   /** Everything logged so far, one JSON line per entry, when a capturing logger is in use. */
   logText: () => string;
+  /** The logger the application uses (realtime nodes started next to it share it). */
+  logger: Logger;
 };
 
 export type StackOptions = {
@@ -143,6 +145,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     jwtKeys: jwt.pair,
     kid: 'integration-key',
     logText: () => capture?.text() ?? '',
+    logger,
   };
 }
 

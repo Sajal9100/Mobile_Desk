@@ -17,7 +17,9 @@ info:
     2. Connect with `transports: ['websocket']` and `auth: { ticket }`. The ticket is single use
        and lives 30 s: fetch a new one for every (re)connect.
     3. A bad, expired or reused ticket, or a revoked device or suspended user, fails the handshake
-       with a `connect_error` whose message is `unauthorized`. The reason is never given.
+       with a `connect_error` whose message is `unauthorized`. The reason is never given. If the
+       server cannot check (a dependency is down) the message is `unavailable`: back off, fetch a
+       NEW ticket and retry; do not sign the user out.
     4. Never put a token in the URL: handshakes with `token` or `access_token` query parameters
        are rejected, and so is any transport other than `websocket`.
 

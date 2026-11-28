@@ -4,6 +4,7 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { DevicesModule } from './modules/devices/devices.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { IntegrityModule } from './modules/integrity/integrity.module.js';
+import { RealtimeTicketsModule } from './modules/realtime/realtime-tickets.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 /**
@@ -12,6 +13,14 @@ import { UsersModule } from './modules/users/users.module.js';
  * marked @Public().
  */
 @Module({
-  imports: [CoreModule, HealthModule, UsersModule, IntegrityModule, AuthModule, DevicesModule],
+  imports: [
+    CoreModule,
+    HealthModule,
+    UsersModule,
+    IntegrityModule,
+    AuthModule,
+    DevicesModule,
+    RealtimeTicketsModule,
+  ],
 })
 export class AppModule {}

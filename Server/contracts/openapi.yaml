@@ -408,9 +408,9 @@ paths:
       summary: Set the FCM token. Owner and the same device only.
       description: |
         Only the device itself may set its token: the access token's device must be `{id}`. A token
-        that is not bound to a device gets `403 device_not_registered`; a device of someone else
-        is `404`. An FCM token belongs to one device at a time: setting it here removes it from
-        any other device row that held it.
+        that is not bound to a device gets `403 device_not_registered`; any other `{id}` (another
+        of the caller's devices, someone else's, an unknown one) is `404`. An FCM token belongs to
+        one device at a time: setting it here removes it from any other device row that held it.
       x-status: implemented
       x-phase: 3
       requestBody:
