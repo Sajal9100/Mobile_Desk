@@ -21,6 +21,10 @@ import {
   type PlayIntegrityClient,
 } from '../../../src/modules/integrity/play-integrity.client.js';
 import { enforceEnv, jwtEnv, type Ed25519Pair } from '../../helpers/test-config.js';
+import {
+  PUBLIC_ID_GENERATOR,
+  type PublicIdGenerator,
+} from '../../../src/modules/devices/public-id.js';
 import { TestClient } from './client.js';
 
 // Needs Docker. Every test file starts its own Postgres 16 + Redis 7 so that one file cannot
@@ -43,6 +47,8 @@ export type Stack = {
   kid: string;
   /** Everything logged so far, one JSON line per entry, when a capturing logger is in use. */
   logText: () => string;
+  /** The logger the application uses (realtime nodes started next to it share it). */
+  logger: Logger;
 };
 
 export type StackOptions = {
@@ -52,6 +58,8 @@ export type StackOptions = {
   integrityClient?: PlayIntegrityClient;
   /** Capture every log line at trace level (for the "never logged" assertions). */
   captureLogs?: boolean;
+  /** Replace the public-id generator (to force collisions). */
+  publicIdGenerator?: PublicIdGenerator;
 };
 
 /** Applies prisma/migrations with the real Prisma CLI, exactly as `npm run prisma:deploy` does. */
@@ -116,6 +124,9 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   if (options.integrityClient !== undefined) {
     builder = builder.overrideProvider(PLAY_INTEGRITY_CLIENT).useValue(options.integrityClient);
   }
+  if (options.publicIdGenerator !== undefined) {
+    builder = builder.overrideProvider(PUBLIC_ID_GENERATOR).useValue(options.publicIdGenerator);
+  }
   const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestFastifyApplication>(
     createFastifyAdapter(logger, { trustProxy: parsed.config.TRUST_PROXY }),
@@ -123,6 +134,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   configureHttpApp(app, parsed.config, logger);
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
+  await waitForRedisReady(app);
 
   return {
     postgres,
@@ -134,6 +146,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     jwtKeys: jwt.pair,
     kid: 'integration-key',
     logText: () => capture?.text() ?? '',
+    logger,
   };
 }
 
@@ -141,6 +154,27 @@ export async function stopStack(stack: Stack | undefined): Promise<void> {
   if (stack === undefined) return;
   await stack.app.close();
   await Promise.allSettled([stack.postgres.stop(), stack.redis.stop()]);
+}
+
+/**
+ * Waits until the application's own Redis client is connected.
+ *
+ * The client connects in the background and fails fast while it has no connection (rule 9: a
+ * request that needs Redis is denied with 503, never queued). A test that sends its first request
+ * the instant the app is up can land in that window on a slow or busy machine and see a spurious
+ * 503. Production answers that window with /ready, which tells the load balancer to wait.
+ */
+export async function waitForRedisReady(
+  app: NestFastifyApplication,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const client = app.get(RedisService, { strict: false }).client;
+  const deadline = Date.now() + timeoutMs;
+  while (client.status !== 'ready') {
+    if (Date.now() > deadline)
+      throw new Error(`the application's Redis client is ${client.status}`);
+    await delay(25);
+  }
 }
 
 /** Polls until `check` returns a value that satisfies `done` (a stopped container needs a moment). */

@@ -2,7 +2,7 @@
 
 Backend for the MobileDesk Android app (`../RemoteAccessApp`): REST API, Socket.IO realtime and a BullMQ worker, on Node.js + NestJS (Fastify) + PostgreSQL + Redis.
 
-> **Status: Phase 2 (accounts and authentication).** On top of the Phase 0 foundation the server now has registration, login, refresh-token rotation with reuse detection, logout, account deletion, Play Integrity verification and `GET /api/me`. Devices, realtime, sessions and WebRTC follow in later phases. See [`docs/phase-reports/`](docs/phase-reports/).
+> **Status: Phase 3 (devices, realtime and push).** On top of accounts and authentication (Phase 2) the server now has a device registry (every phone gets a random 9-digit public ID), single-use socket tickets, a Socket.IO gateway with presence, forced disconnects when a device is removed, and FCM push through a queue. Sessions, consent and WebRTC follow in later phases. See [`docs/phase-reports/`](docs/phase-reports/).
 
 The build is split into phases with a gate each. Read [`docs/briefs/00_SERVER_AGENT_RULES.md`](docs/briefs/00_SERVER_AGENT_RULES.md) and the current phase brief before changing anything.
 
@@ -11,8 +11,8 @@ The build is split into phases with a gate each. Read [`docs/briefs/00_SERVER_AG
 | Process  | Entry point            | Listens on      | Purpose                              |
 | -------- | ---------------------- | --------------- | ------------------------------------ |
 | api      | `src/main-api.ts`      | `PORT_API`      | REST API                             |
-| realtime | `src/main-realtime.ts` | `PORT_REALTIME` | Socket.IO (starts empty; Phase 3)    |
-| worker   | `src/main-worker.ts`   | nothing         | BullMQ: hourly refresh-token cleanup |
+| realtime | `src/main-realtime.ts` | `PORT_REALTIME` | Socket.IO: tickets, presence, limits |
+| worker   | `src/main-worker.ts`   | nothing         | BullMQ: push sender, hourly cleanup  |
 
 All three share one image and one `CoreModule` (config, logger, Postgres, Redis, global error filter).
 
@@ -70,7 +70,7 @@ npm run dev:worker
 | `contracts:types`                         | Regenerate `src/generated/openapi.ts` from `contracts/openapi.yaml`                               |
 | `contracts:check`                         | Same, then fail if the committed file changed (CI runs this)                                      |
 
-Helper scripts (Node built-ins only): `node scripts/gen-jwt-key.mjs` (local signing key; `--add --kid <id>` rehearses a key rotation) and `node scripts/smoke-auth.mjs <base url>` (end-to-end check of a running server).
+Helper scripts (Node built-ins only): `node scripts/gen-jwt-key.mjs` (local signing key; `--add --kid <id>` rehearses a key rotation), `node scripts/smoke-auth.mjs <api url>` (accounts, end to end) and `node scripts/smoke-devices.mjs <api url> <realtime url>` (devices, socket, presence, removal, push; against a running stack).
 
 ## Configuration
 
@@ -89,6 +89,7 @@ Every variable is validated by a zod schema at startup ([`src/common/config/conf
 | `JWT_ACTIVE_KID`                                                                 | yes      | the `kid` that signs new access tokens; must be a key of the map                                       |
 | `INTEGRITY_MODE`                                                                 | no       | `enforce` (default) or `bypass` (local only; **refused in production**)                                |
 | `INTEGRITY_PACKAGE_NAME`, `INTEGRITY_CERT_SHA256`, `GOOGLE_SERVICE_ACCOUNT_JSON` | enforce  | Play Integrity: app package, release certificate digest(s), Google service account                     |
+| `FCM_SERVICE_ACCOUNT_JSON`                                                       | prod     | Firebase service account (one line of JSON, needs `project_id`). Without it push is disabled           |
 | `TRUST_PROXY`                                                                    | no       | hop count (1-10) or proxy IPs/CIDRs allowed to set `X-Forwarded-For`; default none; `true` is rejected |
 
 ## Contracts

@@ -125,6 +125,26 @@ const googleServiceAccountJson = z.string().transform((raw, ctx): GoogleServiceA
   return result.data;
 });
 
+// ---------------------------------------------------------------- FCM push (Phase 3)
+
+/** The Firebase Admin SDK needs the project id as well, so here it is required. */
+const fcmServiceAccountSchema = googleServiceAccountSchema.extend({
+  project_id: z.string().min(1).max(128),
+});
+export type FcmServiceAccount = z.infer<typeof fcmServiceAccountSchema>;
+
+const fcmServiceAccountJson = z.string().transform((raw, ctx): FcmServiceAccount => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return fail(ctx, 'must be the JSON key file of a Firebase service account');
+  }
+  const result = fcmServiceAccountSchema.safeParse(parsed);
+  if (!result.success) return fail(ctx, 'must be the JSON key file of a Firebase service account');
+  return result.data;
+});
+
 // ---------------------------------------------------------------- proxy trust (Phase 2)
 
 const PROXY_KEYWORDS: ReadonlySet<string> = new Set(['loopback', 'linklocal', 'uniquelocal']);
@@ -201,6 +221,12 @@ export const configSchema = z
       googleServiceAccountJson.optional(),
     ),
 
+    /**
+     * Firebase service account for sending push messages. Required in production. Elsewhere it may
+     * be left out: push is then disabled (jobs are skipped, the dev push endpoint answers 503).
+     */
+    FCM_SERVICE_ACCOUNT_JSON: z.preprocess(emptyAsUndefined, fcmServiceAccountJson.optional()),
+
     TRUST_PROXY: trustProxy,
   })
   .superRefine((config, ctx) => {
@@ -217,6 +243,14 @@ export const configSchema = z
         code: 'custom',
         path: ['JWT_ACTIVE_KID'],
         message: 'must be one of the key ids in JWT_PRIVATE_KEYS',
+      });
+    }
+
+    if (config.NODE_ENV === 'production' && config.FCM_SERVICE_ACCOUNT_JSON === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FCM_SERVICE_ACCOUNT_JSON'],
+        message: 'required when NODE_ENV=production',
       });
     }
 

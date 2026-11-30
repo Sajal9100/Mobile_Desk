@@ -19,8 +19,11 @@ export type VerifyIntegrityParams = {
   nonce: string;
   /** The Play Integrity (Standard) token. Never logged. */
   token: string;
-  /** The normalised email that went into the request hash. */
-  email: string;
+  /**
+   * What the request hash is bound to: the normalised email for register and login, the user's
+   * id for device registration.
+   */
+  binding: string;
 };
 
 @Injectable()
@@ -70,7 +73,7 @@ export class IntegrityService implements OnModuleInit {
       payload: decoded.payload,
       expectedPackageName: this.config.get('INTEGRITY_PACKAGE_NAME') ?? '',
       trustedCertDigests: this.config.get('INTEGRITY_CERT_SHA256'),
-      expectedRequestHash: computeRequestHash(params.action, params.nonce, params.email),
+      expectedRequestHash: computeRequestHash(params.action, params.nonce, params.binding),
       nowMs: Date.now(),
     });
   }

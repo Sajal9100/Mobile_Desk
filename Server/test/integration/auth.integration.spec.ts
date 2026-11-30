@@ -325,7 +325,7 @@ describe('register, login and /api/me', () => {
       kid?: string;
     }): Promise<string> {
       const now = Math.floor(Date.now() / 1000);
-      return new SignJWT({ did: null })
+      return new SignJWT({ did: null, fid: randomUUID() })
         .setProtectedHeader({ alg: 'EdDSA', kid: options.kid ?? stack.kid })
         .setSubject(options.subject ?? randomUUID())
         .setIssuer(options.issuer ?? JWT_ISSUER)
