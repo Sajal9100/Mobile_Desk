@@ -19,6 +19,18 @@ export const SENSITIVE_KEYS = [
   'integrityToken',
   'pin',
   'authorization',
+  // Phase 2: accounts and authentication
+  'email',
+  'passwordHash',
+  'tokenHash',
+  'nonce',
+  'integrityNonce',
+  'privateKey',
+  'private_key',
+  'JWT_PRIVATE_KEYS',
+  'GOOGLE_SERVICE_ACCOUNT_JSON',
+  // Phase 3: devices, realtime, push (`ticket` and `fcmToken` were already listed)
+  'FCM_SERVICE_ACCOUNT_JSON',
 ] as const;
 
 export const REDACT_CENSOR = '[REDACTED]';

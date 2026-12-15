@@ -47,7 +47,8 @@ export interface paths {
         };
         /**
          * One-time nonce for a Play Integrity request (5 min, single use).
-         * @description Rate limit 30 per minute per IP.
+         * @description Rate limit 30 per minute per IP. Each nonce is valid for 5 minutes and can be used once:
+         *     the server deletes it when it checks an integrity token, whatever the outcome.
          */
         get: operations["getIntegrityNonce"];
         put?: never;
@@ -69,8 +70,13 @@ export interface paths {
         put?: never;
         /**
          * Create an account.
-         * @description Requires a valid Play Integrity verdict. Limit 5 per hour per IP.
-         *     Planned error codes: `409 email_taken`, `503 integrity_unavailable`.
+         * @description Requires a valid Play Integrity verdict (Standard request, see `integrityNonce` below).
+         *     Limit 5 per hour per IP.
+         *
+         *     Errors: `400 validation_failed`, `403 integrity_failed` (the verdict was not acceptable),
+         *     `409 email_taken`, `429 rate_limited`, `503 integrity_unavailable` (Google could not be
+         *     reached; retry with a NEW nonce and a new token: the nonce is used up by every attempt). An account that was deleted keeps its email until the final deletion, so
+         *     registering it again returns `409 email_taken` until then.
          */
         post: operations["register"];
         delete?: never;
@@ -90,8 +96,14 @@ export interface paths {
         put?: never;
         /**
          * Sign in with email and password.
-         * @description A wrong email and a wrong password return the identical `401 invalid_credentials`.
-         *     Limits: 10 per 15 min per email, 30 per 15 min per IP.
+         * @description A wrong email, a deleted account and a wrong password return the identical
+         *     `401 invalid_credentials`. Limits: 30 per 15 min per IP, and 10 per 15 min per email. The email
+         *     limit counts only requests that passed the integrity check, so a caller without a valid
+         *     token cannot lock an account out.
+         *
+         *     Other errors: `400 validation_failed`, `403 integrity_failed`, `403 forbidden` (the
+         *     password was right but the account is suspended), `429 rate_limited`,
+         *     `503 integrity_unavailable` (retry with a NEW nonce and a new token).
          */
         post: operations["login"];
         delete?: never;
@@ -113,6 +125,11 @@ export interface paths {
          * Rotate the refresh token and get a new access token.
          * @description Reusing an already-rotated refresh token revokes the whole token family
          *     (`401 refresh_reuse_detected`). Limit 30 per 15 min per family.
+         *
+         *     Errors: `401 invalid_refresh_token` (unknown, expired, revoked, or the account is gone or
+         *     suspended), `401 refresh_reuse_detected`, `429 rate_limited`. After any `401` the app must
+         *     sign the user out: the refresh token cannot be used again. The family expires 30 days after
+         *     login, whatever the activity, so a rotated token keeps the original expiry.
          */
         post: operations["refreshTokens"];
         delete?: never;
@@ -130,7 +147,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Revoke the refresh-token family of the presented token. */
+        /**
+         * Revoke the refresh-token family of the presented token.
+         * @description Always `204`, also for an unknown or already revoked token, so it reveals nothing.
+         */
         post: operations["logout"];
         delete?: never;
         options?: never;
@@ -167,7 +187,11 @@ export interface paths {
         post?: never;
         /**
          * Delete the account (soft delete now; hard delete after 30 days, Phase 6).
-         * @description Revokes all refresh-token families and disconnects all sockets.
+         * @description Revokes all refresh-token families and disconnects all sockets. The email stays reserved
+         *     until the final deletion.
+         *
+         *     A wrong password returns `401 invalid_credentials` (not `unauthorized`): the app must
+         *     refresh its tokens only on the code `unauthorized`. Limit 5 per 15 min per user.
          */
         delete: operations["deleteAccount"];
         options?: never;
@@ -206,9 +230,16 @@ export interface paths {
         put?: never;
         /**
          * Register this phone; returns a device-bound token pair.
-         * @description Verifies integrity, creates the device with a server-assigned `publicId`, and rotates the
-         *     caller's refresh family into a new family bound to the device. At most 10 active devices
-         *     per user.
+         * @description Call it once after login or registration, with the access token that login returned (that
+         *     token is not bound to a device yet). The server verifies integrity (Play Integrity
+         *     **Standard** request, action `device_register`; see `RegisterDeviceRequest`), creates the
+         *     device with a server-assigned random `publicId`, revokes the caller's refresh family and
+         *     starts a new one bound to the device. **Replace both tokens with the ones in the
+         *     response**; the old refresh token is dead.
+         *
+         *     At most 10 active devices per user (`409 device_limit_reached`; show the device list and
+         *     let the user remove one). A token that is already bound to a device gets `409 conflict`.
+         *     Limit: 10 registrations per hour per user.
          */
         post: operations["registerDevice"];
         delete?: never;
@@ -224,7 +255,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The caller's non-revoked devices, with presence status. */
+        /**
+         * The caller's non-revoked devices, with presence status.
+         * @description Works with a token that is not bound to a device yet (then no device is the current one).
+         *     `status` comes from server-side presence. If the presence store cannot answer, the list
+         *     is still returned, with `status: unknown`, so a user can always find and remove a lost
+         *     phone.
+         */
         get: operations["listDevices"];
         put?: never;
         post?: never;
@@ -239,7 +276,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -250,7 +287,9 @@ export interface paths {
         /**
          * Remove a device (owner only).
          * @description Revokes the device, every refresh family bound to it, disconnects its sockets and clears its
-         *     push token. Removing the current device is a logout.
+         *     push token. Access tokens bound to it stop working at once (`401`). Removing the current
+         *     device is a logout: the app discards its tokens. Another user's device, an unknown id and
+         *     an already removed device are all `404 not_found`.
          */
         delete: operations["removeDevice"];
         options?: never;
@@ -267,13 +306,19 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
         };
         get?: never;
-        /** Set the FCM token. Owner and the same device only. */
+        /**
+         * Set the FCM token. Owner and the same device only.
+         * @description Only the device itself may set its token: the access token's device must be `{id}`. A token
+         *     that is not bound to a device gets `403 device_not_registered`; any other `{id}` (another
+         *     of the caller's devices, someone else's, an unknown one) is `404`. An FCM token belongs to
+         *     one device at a time: setting it here removes it from any other device row that held it.
+         */
         put: operations["updatePushToken"];
         post?: never;
         delete?: never;
@@ -287,7 +332,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -316,8 +361,9 @@ export interface paths {
         put?: never;
         /**
          * Single-use 30 s ticket for the Socket.IO handshake.
-         * @description Requires a **device-bound** access token. Limit 20 per minute per device. Pass the ticket in
-         *     the handshake `auth` payload, never in the URL. See `asyncapi.yaml`.
+         * @description Requires a **device-bound** access token (`403 device_not_registered` otherwise). Limit 20
+         *     per minute per device. Pass the ticket in the handshake `auth` payload, never in the URL.
+         *     Fetch a new ticket for every (re)connect. See `asyncapi.yaml`.
          */
         post: operations["createRealtimeTicket"];
         delete?: never;
@@ -335,7 +381,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a `test` push to the caller's own device. Not available in production. */
+        /**
+         * Send a `test` push to the caller's own device. Not available in production.
+         * @description For the app team's M4 gate. The route is only registered when `NODE_ENV` is not
+         *     `production` (there it is a plain `404`). Needs a device-bound token
+         *     (`403 device_not_registered`) and a push token on the device (`409 conflict`). `503` when
+         *     push is not configured on the server or the queue is unavailable. Limit 10 per minute per
+         *     device. The message is data-only: `{ type: "test" }`.
+         */
         post: operations["devPushTest"];
         delete?: never;
         options?: never;
@@ -650,9 +703,17 @@ export interface components {
          *     server today (`src/common/errors/codes.ts`; a unit test keeps this list identical).
          *     Later phases add more codes (see `x-planned-codes`); the app must treat unknown codes as
          *     a generic error for the HTTP status.
+         *
+         *     Phase 2 codes: `email_taken` (409), `invalid_credentials` (401), `invalid_refresh_token`
+         *     (401), `refresh_reuse_detected` (401), `integrity_failed` (403), `integrity_unavailable`
+         *     (503, retryable).
+         *
+         *     Phase 3 codes: `device_not_registered` (403: the endpoint needs an access token that is
+         *     bound to a device; register the device first) and `device_limit_reached` (409: 10 active
+         *     devices; remove one).
          * @enum {string}
          */
-        ErrorCode: "validation_failed" | "unauthorized" | "forbidden" | "not_found" | "rate_limited" | "conflict" | "internal_error" | "service_unavailable" | "payload_too_large";
+        ErrorCode: "validation_failed" | "unauthorized" | "forbidden" | "not_found" | "rate_limited" | "conflict" | "internal_error" | "service_unavailable" | "payload_too_large" | "email_taken" | "invalid_credentials" | "invalid_refresh_token" | "refresh_reuse_detected" | "integrity_failed" | "integrity_unavailable" | "device_not_registered" | "device_limit_reached";
         Error: {
             error: {
                 code: components["schemas"]["ErrorCode"];
@@ -681,7 +742,7 @@ export interface components {
         /** Format: date-time */
         Timestamp: string;
         IntegrityNonce: {
-            /** @description 32 random bytes, base64url */
+            /** @description 32 random bytes, base64url (43 characters) */
             nonce: string;
         };
         User: {
@@ -703,20 +764,41 @@ export interface components {
             refreshToken: string;
         };
         RegisterRequest: {
+            /** @description Trimmed; no control characters. */
             displayName: string;
-            /** Format: email */
+            /**
+             * Format: email
+             * @description Trimmed and lower-cased by the server; stored and compared in that form.
+             */
             email: string;
             /** @description At least one letter and one digit. */
             password: string;
-            /** @description Play Integrity token bound to a nonce from /api/integrity/nonce. */
-            integrityToken: string;
+            integrityToken: components["schemas"]["IntegrityToken"];
+            integrityNonce: components["schemas"]["IntegrityNonceValue"];
         };
         LoginRequest: {
             /** Format: email */
             email: string;
             password: string;
-            integrityToken: string;
+            integrityToken: components["schemas"]["IntegrityToken"];
+            integrityNonce: components["schemas"]["IntegrityNonceValue"];
         };
+        /**
+         * @description Play Integrity **Standard** token. Request it with
+         *     `requestHash = base64url(SHA-256(UTF-8("<action>|<nonce>|<binding>")))`, where `<action>`
+         *     is `register`, `login` or `device_register`, `<nonce>` is `integrityNonce`, and
+         *     `<binding>` is, for `register` and `login`, the email as the server normalises it
+         *     (trimmed, lower-cased) and, for `device_register`, the signed-in user's id (`user.id`
+         *     from the login response, lower-case UUID). The password is never part of the hash.
+         *     Test vectors, all with nonce `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` (43 times `A`):
+         *     `register` + `user@example.com` gives `1ftE21j4RseCyTklF7PYAQ5mscwuu7E2CQDkplO1OtU`;
+         *     `login` + `user@example.com` gives `TdlQZYcwjiwPS3UE_HdcbtzOrdL32pKvh3x4kF3ppSM`;
+         *     `device_register` + `11111111-1111-4111-8111-111111111111` gives
+         *     `axQdwTSJ4mtygsEhGbr7vXyBKoUeWBEeJLdXLm3KEnc`.
+         */
+        IntegrityToken: string;
+        /** @description The nonce from `GET /api/integrity/nonce` that went into the requestHash. Single use. */
+        IntegrityNonceValue: string;
         RefreshRequest: {
             refreshToken: string;
         };
@@ -724,13 +806,15 @@ export interface components {
             password: string;
         };
         /**
-         * @description From server-side presence. The app may add its own `connecting` / `unknown` states locally.
+         * @description From server-side presence. `unknown` means the server could not read presence right now
+         *     (it is not a claim that the device is offline). The app may add its own `connecting`
+         *     state locally.
          * @enum {string}
          */
-        DeviceStatus: "online" | "offline";
+        DeviceStatus: "online" | "offline" | "unknown";
         Device: {
             id: components["schemas"]["Uuid"];
-            /** @description Server-assigned, random, 9–10 digits (length is still an open decision). Knowing it grants nothing. */
+            /** @description Server-assigned, random, 9 digits (the app shows it as 3-3-3). Knowing it grants nothing. */
             publicId: string;
             name: string;
             model?: string | null;
@@ -742,11 +826,13 @@ export interface components {
             createdAt: components["schemas"]["Timestamp"];
         };
         RegisterDeviceRequest: {
+            /** @description Trimmed; no control characters. */
             name: string;
+            /** @description The phone model, for display. Trimmed; no control characters. */
             model: string;
-            integrityToken: string;
-            /** @description Never logged. */
-            fcmToken?: string;
+            integrityToken: components["schemas"]["IntegrityToken"];
+            integrityNonce: components["schemas"]["IntegrityNonceValue"];
+            fcmToken?: components["schemas"]["FcmToken"];
         };
         RegisterDeviceResponse: {
             device: components["schemas"]["Device"];
@@ -759,14 +845,16 @@ export interface components {
             name: string;
         };
         PushTokenRequest: {
-            fcmToken: string;
+            fcmToken: components["schemas"]["FcmToken"];
         };
+        /** @description A Firebase Cloud Messaging registration token. Never logged. */
+        FcmToken: string;
         DevicePin: {
             pin: string;
             expiresAt: components["schemas"]["Timestamp"];
         };
         RealtimeTicket: {
-            /** @description 32 random bytes, base64url. Single use, valid for 30 s. */
+            /** @description 32 random bytes, base64url (43 characters). Single use, valid for 30 s. */
             ticket: string;
         };
         /**
@@ -880,6 +968,18 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /**
+         * @description The request is understood but refused: `integrity_failed` (the Play Integrity verdict was
+         *     not acceptable) or `forbidden` (for example a suspended account).
+         */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
         /** @description The resource does not exist, or the caller may not know that it does. */
         NotFound: {
             headers: {
@@ -924,7 +1024,7 @@ export interface components {
     parameters: {
         /** @description A UUID chosen by the client. Retrying with the same key returns the original result. */
         IdempotencyKey: string;
-        /** @description The device's internal UUID (not its 9–10 digit public ID). */
+        /** @description The device's internal UUID (not its 9-digit public ID). */
         DeviceId: components["schemas"]["Uuid"];
         SessionId: components["schemas"]["Uuid"];
     };
@@ -1019,6 +1119,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["ValidationFailed"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
@@ -1048,6 +1149,7 @@ export interface operations {
             };
             400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -1147,6 +1249,7 @@ export interface operations {
             };
             400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthorized"];
+            429: components["responses"]["RateLimited"];
         };
     };
     exportAccount: {
@@ -1189,6 +1292,8 @@ export interface operations {
             /** @description Device registered */
             201: {
                 headers: {
+                    /** @description Always `no-store`; the body carries tokens. */
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
@@ -1197,7 +1302,9 @@ export interface operations {
             };
             400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -1229,7 +1336,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -1243,6 +1350,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
@@ -1252,7 +1360,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -1284,7 +1392,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -1304,6 +1412,7 @@ export interface operations {
             };
             400: components["responses"]["ValidationFailed"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -1312,7 +1421,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description The device's internal UUID (not its 9–10 digit public ID). */
+                /** @description The device's internal UUID (not its 9-digit public ID). */
                 id: components["parameters"]["DeviceId"];
             };
             cookie?: never;
@@ -1344,6 +1453,8 @@ export interface operations {
             /** @description Ticket */
             200: {
                 headers: {
+                    /** @description Always `no-store`. */
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
@@ -1351,7 +1462,9 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     devPushTest: {
@@ -1371,7 +1484,11 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     requestSession: {

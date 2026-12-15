@@ -2,11 +2,11 @@ asyncapi: 3.1.0
 
 info:
   title: MobileDesk Realtime
-  version: 0.1.0-draft
+  version: 0.2.0
   description: |
-    **Draft contract, Phase 0.** Socket.IO events of the realtime process (`main-realtime.ts`).
-    Derived from the Phase 3, 4, 5 and 7 briefs and the app plan §12; to be reconciled against the
-    architecture doc.
+    **Contract, Phase 3 (connection, presence) implemented; later events are drafts.** Socket.IO
+    events of the realtime process (`main-realtime.ts`). Derived from the Phase 3, 4, 5 and 7
+    briefs and the app plan §12; to be reconciled against the architecture doc.
 
     AsyncAPI has no Socket.IO binding, so each channel's `address` is the Socket.IO **event name**.
     Directions are from the **server's** point of view: `send` = server → client, `receive` =
@@ -17,15 +17,34 @@ info:
     2. Connect with `transports: ['websocket']` and `auth: { ticket }`. The ticket is single use
        and lives 30 s: fetch a new one for every (re)connect.
     3. A bad, expired or reused ticket, or a revoked device or suspended user, fails the handshake
-       with a `connect_error` whose message is `unauthorized`.
+       with a `connect_error` whose message is `unauthorized`. The reason is never given. If the
+       server cannot check (a dependency is down) the message is `unavailable`: back off, fetch a
+       NEW ticket and retry; do not sign the user out.
     4. Never put a token in the URL: handshakes with `token` or `access_token` query parameters
-       are rejected.
+       are rejected, and so is any transport other than `websocket`.
+
+    Connection life
+    - On connect the server puts the socket in the rooms `user:{userId}` and `device:{deviceId}`
+      and marks the device online.
+    - Send `ping` every 20 s. It keeps the device online (presence expires after 60 s without a
+      heartbeat) and lets the server re-check that the device and account are still allowed.
+    - The server closes the socket (reason `io server disconnect`) when the device is removed,
+      the user logs out, a refresh token is reused, or the account is suspended or deleted.
+      When the socket closes: fetch a new ticket (`POST /api/realtime/ticket`) and reconnect with
+      backoff. If the ticket call is `401`, refresh the access token once; if that is `401` too,
+      sign the user out. A ticket call that is `403 device_not_registered` means this install has
+      no device any more: register again.
+    - Tokens expire after 15 minutes but an open socket stays open: expiry alone does not close
+      it.
 
     Rules
     - The server authorises every inbound event from the authenticated identity and database
       state; it never relays to a client-supplied device id.
-    - Unknown inbound events are ignored and counted (more than 20 per minute → disconnect).
-      Per-socket limit: 50 events per 10 s.
+    - Unknown or invalid inbound events are ignored and counted (more than 20 per minute →
+      disconnect). Per-socket limit: 50 events per 10 s, more disconnects the socket.
+    - A message is at most 64 KB (the socket buffer limit).
+    - `device:presence` is a hint, not the truth: events can be missed while the app is offline.
+      After every (re)connect, refetch `GET /api/devices`.
     - Input events (`input:*`) never travel through this server; if one arrives it is dropped and
       counted as a violation (Phase 7).
 
@@ -110,13 +129,13 @@ operations:
     action: receive
     channel: { $ref: '#/channels/ping' }
     summary: Heartbeat every 20 s; refreshes the device's presence TTL (60 s).
-    x-status: planned
+    x-status: implemented
     x-phase: 3
   sendDevicePresence:
     action: send
     channel: { $ref: '#/channels/devicePresence' }
     summary: A device of the user went online or offline. Sent to room `user:{userId}`.
-    x-status: planned
+    x-status: implemented
     x-phase: 3
 
   sendSessionIncoming:
@@ -224,7 +243,7 @@ components:
   messages:
     ping:
       name: ping
-      summary: Heartbeat. No payload.
+      summary: Heartbeat. No payload; an optional acknowledgement callback is called with no arguments.
       payload: { $ref: '#/components/schemas/Empty' }
     devicePresence:
       name: device:presence

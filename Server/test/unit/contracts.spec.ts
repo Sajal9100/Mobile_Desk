@@ -117,11 +117,37 @@ describe('openapi.yaml', () => {
     }
   });
 
-  it('only /health and /ready are implemented in Phase 0', () => {
+  it('exactly the Phase 0, 2 and 3 operations are implemented', () => {
     const implemented = operations()
       .filter(({ op }) => op['x-status'] === 'implemented')
-      .map(({ path }) => path);
-    expect(implemented.sort()).toEqual(['/health', '/ready']);
+      .map(({ method, path }) => `${method} ${path}`);
+    expect(implemented.sort()).toEqual(
+      [
+        'GET /health',
+        'GET /ready',
+        'GET /api/integrity/nonce',
+        'POST /api/auth/register',
+        'POST /api/auth/login',
+        'POST /api/auth/refresh',
+        'POST /api/auth/logout',
+        'GET /api/me',
+        'DELETE /api/account',
+        'POST /api/devices/register',
+        'GET /api/devices',
+        'PATCH /api/devices/{id}',
+        'DELETE /api/devices/{id}',
+        'PUT /api/devices/{id}/push-token',
+        'POST /api/realtime/ticket',
+        'POST /api/dev/push-test',
+      ].sort(),
+    );
+  });
+
+  it('exactly the Phase 3 realtime operations are implemented in asyncapi.yaml', () => {
+    const implemented = Object.entries(asyncapi['operations'] as Record<string, Json>)
+      .filter(([, op]) => op['x-status'] === 'implemented')
+      .map(([name]) => name);
+    expect(implemented.sort()).toEqual(['receivePing', 'sendDevicePresence']);
   });
 
   it('every operation has a unique operationId', () => {
