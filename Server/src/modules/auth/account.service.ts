@@ -44,8 +44,15 @@ export class AccountService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: actor.userId }, data: { deletedAt: new Date() } });
+      const now = new Date();
+      await tx.user.update({ where: { id: actor.userId }, data: { deletedAt: now } });
       await this.refreshTokens.revokeAllForUser(tx, actor.userId);
+      // The devices go with the account: nobody can look them up by their public id any more and
+      // their phones are not woken by a push.
+      await tx.device.updateMany({
+        where: { userId: actor.userId, revokedAt: null },
+        data: { revokedAt: now, fcmToken: null },
+      });
     });
 
     // Access tokens already issued stop working now, not after the status cache expires.

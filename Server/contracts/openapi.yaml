@@ -2,10 +2,10 @@ openapi: 3.1.0
 
 info:
   title: MobileDesk API
-  version: 0.2.0
+  version: 0.3.0
   summary: REST API of the MobileDesk server (account, devices, sessions, WebRTC config).
   description: |
-    **Contract, Phase 2 (accounts and authentication) implemented.** Source of truth for the app team; the app generates its types from
+    **Contract, Phases 2 (accounts and authentication) and 3 (devices, realtime tickets, push) implemented.** Source of truth for the app team; the app generates its types from
     this file (`openapi-typescript`). Server code follows this file, not the other way round.
 
     Status markers on every operation:
@@ -20,7 +20,7 @@ info:
     - Every error is `{ "error": { "code", "message", "requestId" } }` (`Error` schema).
     - `x-request-id` is accepted on requests (≤ 64 chars of `[A-Za-z0-9_-]`) and always echoed.
     - Bodies are JSON, at most 64 KB, and unknown fields are rejected with `400 validation_failed`.
-    - Times are ISO-8601 UTC. IDs are UUIDs, except a device's 9–10 digit `publicId`.
+    - Times are ISO-8601 UTC. IDs are UUIDs, except a device's 9-digit `publicId`.
     - Never send tokens, tickets or PINs in a URL.
 
 servers:
@@ -292,10 +292,17 @@ paths:
       operationId: registerDevice
       summary: Register this phone; returns a device-bound token pair.
       description: |
-        Verifies integrity, creates the device with a server-assigned `publicId`, and rotates the
-        caller's refresh family into a new family bound to the device. At most 10 active devices
-        per user.
-      x-status: planned
+        Call it once after login or registration, with the access token that login returned (that
+        token is not bound to a device yet). The server verifies integrity (Play Integrity
+        **Standard** request, action `device_register`; see `RegisterDeviceRequest`), creates the
+        device with a server-assigned random `publicId`, revokes the caller's refresh family and
+        starts a new one bound to the device. **Replace both tokens with the ones in the
+        response**; the old refresh token is dead.
+
+        At most 10 active devices per user (`409 device_limit_reached`; show the device list and
+        let the user remove one). A token that is already bound to a device gets `409 conflict`.
+        Limit: 10 registrations per hour per user.
+      x-status: implemented
       x-phase: 3
       requestBody:
         required: true
@@ -305,12 +312,18 @@ paths:
       responses:
         '201':
           description: Device registered
+          headers:
+            Cache-Control:
+              description: Always `no-store`; the body carries tokens.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RegisterDeviceResponse' }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/devices:
@@ -318,7 +331,12 @@ paths:
       tags: [devices]
       operationId: listDevices
       summary: The caller's non-revoked devices, with presence status.
-      x-status: planned
+      description: |
+        Works with a token that is not bound to a device yet (then no device is the current one).
+        `status` comes from server-side presence. If the presence store cannot answer, the list
+        is still returned, with `status: unknown`, so a user can always find and remove a lost
+        phone.
+      x-status: implemented
       x-phase: 3
       responses:
         '200':
@@ -343,7 +361,7 @@ paths:
       operationId: renameDevice
       summary: Rename a device (owner only; 2–40 characters).
       description: Another user's device returns `404 not_found`, never `403`.
-      x-status: planned
+      x-status: implemented
       x-phase: 3
       requestBody:
         required: true
@@ -370,11 +388,14 @@ paths:
       summary: Remove a device (owner only).
       description: |
         Revokes the device, every refresh family bound to it, disconnects its sockets and clears its
-        push token. Removing the current device is a logout.
-      x-status: planned
+        push token. Access tokens bound to it stop working at once (`401`). Removing the current
+        device is a logout: the app discards its tokens. Another user's device, an unknown id and
+        an already removed device are all `404 not_found`.
+      x-status: implemented
       x-phase: 3
       responses:
         '204': { description: Removed }
+        '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -385,7 +406,12 @@ paths:
       tags: [devices]
       operationId: updatePushToken
       summary: Set the FCM token. Owner and the same device only.
-      x-status: planned
+      description: |
+        Only the device itself may set its token: the access token's device must be `{id}`. A token
+        that is not bound to a device gets `403 device_not_registered`; any other `{id}` (another
+        of the caller's devices, someone else's, an unknown one) is `404`. An FCM token belongs to
+        one device at a time: setting it here removes it from any other device row that held it.
+      x-status: implemented
       x-phase: 3
       requestBody:
         required: true
@@ -396,6 +422,7 @@ paths:
         '204': { description: Updated }
         '400': { $ref: '#/components/responses/ValidationFailed' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /api/devices/{id}/pin:
@@ -423,30 +450,47 @@ paths:
       operationId: createRealtimeTicket
       summary: Single-use 30 s ticket for the Socket.IO handshake.
       description: |
-        Requires a **device-bound** access token. Limit 20 per minute per device. Pass the ticket in
-        the handshake `auth` payload, never in the URL. See `asyncapi.yaml`.
-      x-status: planned
+        Requires a **device-bound** access token (`403 device_not_registered` otherwise). Limit 20
+        per minute per device. Pass the ticket in the handshake `auth` payload, never in the URL.
+        Fetch a new ticket for every (re)connect. See `asyncapi.yaml`.
+      x-status: implemented
       x-phase: 3
       responses:
         '200':
           description: Ticket
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RealtimeTicket' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   /api/dev/push-test:
     post:
       tags: [dev]
       operationId: devPushTest
       summary: "Send a `test` push to the caller's own device. Not available in production."
-      x-status: planned
+      description: |
+        For the app team's M4 gate. The route is only registered when `NODE_ENV` is not
+        `production` (there it is a plain `404`). Needs a device-bound token
+        (`403 device_not_registered`) and a push token on the device (`409 conflict`). `503` when
+        push is not configured on the server or the queue is unavailable. Limit 10 per minute per
+        device. The message is data-only: `{ type: "test" }`.
+      x-status: implemented
       x-phase: 3
       responses:
         '204': { description: Push queued }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   # ---------------------------------------------------------------- sessions (Phase 4)
   /api/sessions/request:
@@ -828,7 +872,7 @@ components:
       name: id
       in: path
       required: true
-      description: The device's internal UUID (not its 9–10 digit public ID).
+      description: The device's internal UUID (not its 9-digit public ID).
       schema: { $ref: '#/components/schemas/Uuid' }
     SessionId:
       name: id
@@ -896,6 +940,10 @@ components:
         Phase 2 codes: `email_taken` (409), `invalid_credentials` (401), `invalid_refresh_token`
         (401), `refresh_reuse_detected` (401), `integrity_failed` (403), `integrity_unavailable`
         (503, retryable).
+
+        Phase 3 codes: `device_not_registered` (403: the endpoint needs an access token that is
+        bound to a device; register the device first) and `device_limit_reached` (409: 10 active
+        devices; remove one).
       enum:
         - validation_failed
         - unauthorized
@@ -912,6 +960,8 @@ components:
         - refresh_reuse_detected
         - integrity_failed
         - integrity_unavailable
+        - device_not_registered
+        - device_limit_reached
       x-planned-codes:
         phase-4: [invalid_session_state, device_not_found, target_busy, device_offline]
     Error:
@@ -1040,13 +1090,16 @@ components:
       maxLength: 16384
       description: |
         Play Integrity **Standard** token. Request it with
-        `requestHash = base64url(SHA-256(UTF-8("<action>|<nonce>|<email>")))`, where `<action>` is
-        `register` or `login`, `<nonce>` is `integrityNonce` and `<email>` is the email as the
-        server normalises it (trimmed, lower-cased). The password is never part of the hash.
-        Test vector: action `register`, nonce `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`
-        (43 times `A`), email `user@example.com` gives
-        `1ftE21j4RseCyTklF7PYAQ5mscwuu7E2CQDkplO1OtU`; the same with `login` gives
-        `TdlQZYcwjiwPS3UE_HdcbtzOrdL32pKvh3x4kF3ppSM`.
+        `requestHash = base64url(SHA-256(UTF-8("<action>|<nonce>|<binding>")))`, where `<action>`
+        is `register`, `login` or `device_register`, `<nonce>` is `integrityNonce`, and
+        `<binding>` is, for `register` and `login`, the email as the server normalises it
+        (trimmed, lower-cased) and, for `device_register`, the signed-in user's id (`user.id`
+        from the login response, lower-case UUID). The password is never part of the hash.
+        Test vectors, all with nonce `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA` (43 times `A`):
+        `register` + `user@example.com` gives `1ftE21j4RseCyTklF7PYAQ5mscwuu7E2CQDkplO1OtU`;
+        `login` + `user@example.com` gives `TdlQZYcwjiwPS3UE_HdcbtzOrdL32pKvh3x4kF3ppSM`;
+        `device_register` + `11111111-1111-4111-8111-111111111111` gives
+        `axQdwTSJ4mtygsEhGbr7vXyBKoUeWBEeJLdXLm3KEnc`.
     IntegrityNonceValue:
       type: string
       pattern: '^[A-Za-z0-9_-]{43}$'
@@ -1067,8 +1120,11 @@ components:
     # ------------------------------------------------------------ devices / realtime
     DeviceStatus:
       type: string
-      description: From server-side presence. The app may add its own `connecting` / `unknown` states locally.
-      enum: [online, offline]
+      description: |
+        From server-side presence. `unknown` means the server could not read presence right now
+        (it is not a claim that the device is offline). The app may add its own `connecting`
+        state locally.
+      enum: [online, offline, unknown]
     Device:
       type: object
       additionalProperties: false
@@ -1077,8 +1133,8 @@ components:
         id: { $ref: '#/components/schemas/Uuid' }
         publicId:
           type: string
-          pattern: '^[1-9][0-9]{8,9}$'
-          description: Server-assigned, random, 9–10 digits (length is still an open decision). Knowing it grants nothing.
+          pattern: '^[1-9][0-9]{8}$'
+          description: Server-assigned, random, 9 digits (the app shows it as 3-3-3). Knowing it grants nothing.
         name: { type: string, minLength: 2, maxLength: 40 }
         model: { type: [string, 'null'] }
         platform: { type: string, examples: [android] }
@@ -1089,12 +1145,25 @@ components:
     RegisterDeviceRequest:
       type: object
       additionalProperties: false
-      required: [name, model, integrityToken]
+      required: [name, model, integrityToken, integrityNonce]
       properties:
-        name: { type: string, minLength: 2, maxLength: 40 }
-        model: { type: string, maxLength: 100 }
-        integrityToken: { type: string }
-        fcmToken: { type: string, description: Never logged. }
+        name:
+          {
+            type: string,
+            minLength: 2,
+            maxLength: 40,
+            description: Trimmed; no control characters.,
+          }
+        model:
+          {
+            type: string,
+            minLength: 1,
+            maxLength: 100,
+            description: 'The phone model, for display. Trimmed; no control characters.',
+          }
+        integrityToken: { $ref: '#/components/schemas/IntegrityToken' }
+        integrityNonce: { $ref: '#/components/schemas/IntegrityNonceValue' }
+        fcmToken: { $ref: '#/components/schemas/FcmToken' }
     RegisterDeviceResponse:
       type: object
       additionalProperties: false
@@ -1118,7 +1187,13 @@ components:
       additionalProperties: false
       required: [fcmToken]
       properties:
-        fcmToken: { type: string }
+        fcmToken: { $ref: '#/components/schemas/FcmToken' }
+    FcmToken:
+      type: string
+      minLength: 16
+      maxLength: 4096
+      pattern: '^[A-Za-z0-9_:.-]+$'
+      description: A Firebase Cloud Messaging registration token. Never logged.
     DevicePin:
       type: object
       additionalProperties: false
@@ -1132,7 +1207,11 @@ components:
       required: [ticket]
       properties:
         ticket:
-          { type: string, description: '32 random bytes, base64url. Single use, valid for 30 s.' }
+          {
+            type: string,
+            pattern: '^[A-Za-z0-9_-]{43}$',
+            description: '32 random bytes, base64url (43 characters). Single use, valid for 30 s.',
+          }
 
     # ------------------------------------------------------------ sessions
     SessionStatus:

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AuditModule } from '../audit/audit.module.js';
+import { DeviceStatusModule } from '../devices/device-status.module.js';
 import { IntegrityModule } from '../integrity/integrity.module.js';
 import { RealtimeBridgeModule } from '../realtime/realtime-bridge.module.js';
 import { UsersModule } from '../users/users.module.js';
@@ -19,7 +20,7 @@ import { RefreshTokenService } from './refresh-token.service.js';
  * belongs to the worker: see AuthMaintenanceModule.)
  */
 @Module({
-  imports: [UsersModule, IntegrityModule, AuditModule, RealtimeBridgeModule],
+  imports: [UsersModule, IntegrityModule, AuditModule, RealtimeBridgeModule, DeviceStatusModule],
   controllers: [AuthController, AccountController],
   providers: [
     PasswordService,

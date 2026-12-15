@@ -78,4 +78,19 @@ export class AppException extends Error {
   ): AppException {
     return new AppException('integrity_unavailable', 503, message, retryAfterSeconds);
   }
+
+  // ---- Phase 3 (devices, realtime, push)
+
+  /** The endpoint needs an access token that is bound to a device; this one is not (yet). */
+  static deviceNotRegistered(
+    message = 'This endpoint needs a registered device; register the device first',
+  ): AppException {
+    return new AppException('device_not_registered', 403, message);
+  }
+
+  static deviceLimitReached(
+    message = 'The device limit is reached; remove a device first',
+  ): AppException {
+    return new AppException('device_limit_reached', 409, message);
+  }
 }

@@ -17,6 +17,9 @@ const claimsSchema = z.object({
   sub: z.uuid(),
   // The device the token is bound to; null until the device is registered (Phase 3).
   did: z.uuid().nullable(),
+  // The refresh-token family the token was issued from (Phase 3). Server-internal: the app never
+  // reads it. A token without it (issued before Phase 3) is refused and the app refreshes.
+  fid: z.uuid(),
   jti: z.string().min(1),
 });
 
@@ -46,8 +49,8 @@ export class AccessTokenService implements OnModuleInit {
     }
   }
 
-  async sign(userId: string, deviceId: string | null): Promise<string> {
-    return new SignJWT({ did: deviceId })
+  async sign(userId: string, deviceId: string | null, familyId: string): Promise<string> {
+    return new SignJWT({ did: deviceId, fid: familyId })
       .setProtectedHeader({ alg: 'EdDSA', kid: this.activeKid })
       .setSubject(userId)
       .setIssuer(JWT_ISSUER)
@@ -75,7 +78,7 @@ export class AccessTokenService implements OnModuleInit {
         requiredClaims: ['sub', 'exp', 'iat', 'jti'],
       });
       const claims = claimsSchema.parse(payload);
-      return { userId: claims.sub, deviceId: claims.did };
+      return { userId: claims.sub, deviceId: claims.did, familyId: claims.fid };
     } catch {
       throw AppException.unauthorized();
     }

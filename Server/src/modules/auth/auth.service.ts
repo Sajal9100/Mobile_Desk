@@ -2,11 +2,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Logger } from 'pino';
 import { sha256Hex } from '../../common/crypto.js';
 import { PrismaService } from '../../common/database/prisma.service.js';
+import { isUniqueViolation } from '../../common/database/unique-violation.js';
 import { AppException } from '../../common/errors/app.exception.js';
 import { LOGGER } from '../../common/logger.module.js';
 import { RateLimitService } from '../../common/rate-limit/rate-limit.service.js';
 import type { components } from '../../generated/openapi.js';
-import { Prisma } from '../../generated/prisma/client.js';
 import { AuditService } from '../audit/audit.service.js';
 import { IntegrityService } from '../integrity/integrity.service.js';
 import { PUBLIC_USER_SELECT, toPublicUser } from '../users/users.service.js';
@@ -19,10 +19,6 @@ type AuthResponse = components['schemas']['AuthResponse'];
 type TokenPair = components['schemas']['TokenPair'];
 
 const FIFTEEN_MINUTES = 15 * 60;
-
-function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
 
 @Injectable()
 export class AuthService {
@@ -43,7 +39,7 @@ export class AuthService {
       action: 'register',
       nonce: body.integrityNonce,
       token: body.integrityToken,
-      email: body.email,
+      binding: body.email,
     });
 
     // Hash before touching the database: an "email taken" answer then costs the same as a success.
@@ -62,7 +58,7 @@ export class AuthService {
           select: PUBLIC_USER_SELECT,
         });
         const family = await this.refreshTokens.issueFamily(tx, user.id, null);
-        return { user, refreshToken: family.refreshToken };
+        return { user, refreshToken: family.refreshToken, familyId: family.familyId };
       });
     } catch (error) {
       if (isUniqueViolation(error)) throw AppException.emailTaken();
@@ -71,7 +67,7 @@ export class AuthService {
 
     return {
       user: toPublicUser(created.user),
-      accessToken: await this.accessTokens.sign(created.user.id, null),
+      accessToken: await this.accessTokens.sign(created.user.id, null, created.familyId),
       refreshToken: created.refreshToken,
     };
   }
@@ -82,7 +78,7 @@ export class AuthService {
       action: 'login',
       nonce: body.integrityNonce,
       token: body.integrityToken,
-      email: body.email,
+      binding: body.email,
     });
     // The per-email limit is counted only AFTER the integrity check passed. Counted before it,
     // anyone who knows an address could lock that user out for 15 minutes with ten junk requests.
@@ -118,7 +114,7 @@ export class AuthService {
     const family = await this.refreshTokens.issueFamily(this.prisma, user.id, null);
     return {
       user: toPublicUser(user),
-      accessToken: await this.accessTokens.sign(user.id, null),
+      accessToken: await this.accessTokens.sign(user.id, null, family.familyId),
       refreshToken: family.refreshToken,
     };
   }
@@ -126,7 +122,7 @@ export class AuthService {
   async refresh(body: RefreshBody): Promise<TokenPair> {
     const rotated = await this.refreshTokens.rotate(body.refreshToken);
     return {
-      accessToken: await this.accessTokens.sign(rotated.userId, rotated.deviceId),
+      accessToken: await this.accessTokens.sign(rotated.userId, rotated.deviceId, rotated.familyId),
       refreshToken: rotated.refreshToken,
     };
   }

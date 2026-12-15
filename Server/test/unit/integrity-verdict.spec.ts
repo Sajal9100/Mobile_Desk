@@ -15,6 +15,7 @@ const CERT_HEX = 'ab'.repeat(32);
 const CERT_B64URL = Buffer.from(CERT_HEX, 'hex').toString('base64url');
 const NONCE = 'A'.repeat(43);
 const EMAIL = 'user@example.com';
+const USER_ID = '11111111-1111-4111-8111-111111111111';
 
 describe('computeRequestHash (the app computes the same value)', () => {
   it('matches the test vectors published in contracts/openapi.yaml', () => {
@@ -24,6 +25,18 @@ describe('computeRequestHash (the app computes the same value)', () => {
     expect(computeRequestHash('login', NONCE, EMAIL)).toBe(
       'TdlQZYcwjiwPS3UE_HdcbtzOrdL32pKvh3x4kF3ppSM',
     );
+    expect(computeRequestHash('device_register', NONCE, USER_ID)).toBe(
+      'axQdwTSJ4mtygsEhGbr7vXyBKoUeWBEeJLdXLm3KEnc',
+    );
+  });
+
+  it('a device-registration token is bound to the user and cannot be used for anything else', () => {
+    const base = computeRequestHash('device_register', NONCE, USER_ID);
+    expect(
+      computeRequestHash('device_register', NONCE, '22222222-2222-4222-8222-222222222222'),
+    ).not.toBe(base);
+    expect(computeRequestHash('login', NONCE, USER_ID)).not.toBe(base);
+    expect(computeRequestHash('register', NONCE, USER_ID)).not.toBe(base);
   });
 
   it('is base64url(SHA-256("<action>|<nonce>|<email>"))', () => {

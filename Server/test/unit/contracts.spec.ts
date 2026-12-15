@@ -117,7 +117,7 @@ describe('openapi.yaml', () => {
     }
   });
 
-  it('exactly the Phase 0 and Phase 2 operations are implemented', () => {
+  it('exactly the Phase 0, 2 and 3 operations are implemented', () => {
     const implemented = operations()
       .filter(({ op }) => op['x-status'] === 'implemented')
       .map(({ method, path }) => `${method} ${path}`);
@@ -132,8 +132,22 @@ describe('openapi.yaml', () => {
         'POST /api/auth/logout',
         'GET /api/me',
         'DELETE /api/account',
+        'POST /api/devices/register',
+        'GET /api/devices',
+        'PATCH /api/devices/{id}',
+        'DELETE /api/devices/{id}',
+        'PUT /api/devices/{id}/push-token',
+        'POST /api/realtime/ticket',
+        'POST /api/dev/push-test',
       ].sort(),
     );
+  });
+
+  it('exactly the Phase 3 realtime operations are implemented in asyncapi.yaml', () => {
+    const implemented = Object.entries(asyncapi['operations'] as Record<string, Json>)
+      .filter(([, op]) => op['x-status'] === 'implemented')
+      .map(([name]) => name);
+    expect(implemented.sort()).toEqual(['receivePing', 'sendDevicePresence']);
   });
 
   it('every operation has a unique operationId', () => {

@@ -5,6 +5,8 @@ import {
   TEST_CERT_SHA256,
   TEST_KID,
   enforceEnv,
+  fcmEnv,
+  fcmServiceAccountJson,
   generateEd25519,
   googleServiceAccountJson,
   jwtEnv,
@@ -77,7 +79,7 @@ describe('config schema', () => {
   });
 
   it('requires https for APP_PUBLIC_BASE_URL in production only', () => {
-    const production = { ...valid, NODE_ENV: 'production', ...enforceEnv() };
+    const production = { ...valid, NODE_ENV: 'production', ...enforceEnv(), ...fcmEnv() };
     expect(parseConfig(production).ok).toBe(false);
     expect(parseConfig({ ...production, APP_PUBLIC_BASE_URL: 'https://api.example.app' }).ok).toBe(
       true,
@@ -198,6 +200,7 @@ describe('Play Integrity configuration', () => {
     const env = {
       ...valid,
       ...enforceEnv(),
+      ...fcmEnv(),
       NODE_ENV: 'production',
       APP_PUBLIC_BASE_URL: 'https://api.example.app',
     };
@@ -213,6 +216,76 @@ describe('Play Integrity configuration', () => {
       'private_key',
       'type',
     ]);
+  });
+});
+
+describe('FCM push configuration', () => {
+  const production = {
+    ...valid,
+    ...enforceEnv(),
+    NODE_ENV: 'production',
+    APP_PUBLIC_BASE_URL: 'https://api.example.app',
+  };
+
+  it('is optional outside production: push is simply disabled', () => {
+    const result = parseConfig(valid);
+    expect(result.ok && result.config.FCM_SERVICE_ACCOUNT_JSON).toBeUndefined();
+  });
+
+  it('treats an empty value like an unset one (Docker Compose)', () => {
+    expect(parseConfig({ ...valid, FCM_SERVICE_ACCOUNT_JSON: '' }).ok).toBe(true);
+  });
+
+  it('is REQUIRED in production', () => {
+    expect(problemFor(production, 'FCM_SERVICE_ACCOUNT_JSON')).toBe('missing');
+    expect(parseConfig({ ...production, ...fcmEnv() }).ok).toBe(true);
+  });
+
+  it('is required in production even when it is only blank text', () => {
+    expect(
+      problemFor({ ...production, FCM_SERVICE_ACCOUNT_JSON: '' }, 'FCM_SERVICE_ACCOUNT_JSON'),
+    ).toBe('missing');
+  });
+
+  it('keeps the parsed service account to the fields it needs', () => {
+    const result = parseConfig({ ...valid, ...fcmEnv() });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(Object.keys(result.config.FCM_SERVICE_ACCOUNT_JSON ?? {}).sort()).toEqual([
+      'client_email',
+      'private_key',
+      'project_id',
+      'type',
+    ]);
+  });
+
+  it.each([
+    ['not-json'],
+    ['{"type":"authorized_user"}'],
+    // project_id is required for Firebase (the Google/Play Integrity account does not need it)
+    [
+      JSON.stringify({
+        type: 'service_account',
+        client_email: 'a@b.cd',
+        private_key: 'x'.repeat(40),
+      }),
+    ],
+    ['[]'],
+  ])('rejects %s', (value) => {
+    expect(parseConfig({ ...valid, FCM_SERVICE_ACCOUNT_JSON: value }).ok).toBe(false);
+  });
+
+  it('never echoes the key when it is rejected', () => {
+    const json = fcmServiceAccountJson();
+    const privateKey = (JSON.parse(json) as { private_key: string }).private_key;
+    // Valid account, wrong environment (http URL in production): the issues must not contain the key.
+    const result = parseConfig({
+      ...valid,
+      FCM_SERVICE_ACCOUNT_JSON: json,
+      NODE_ENV: 'production',
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(JSON.stringify(result.issues)).not.toContain(privateKey.slice(30, 60));
   });
 });
 
@@ -303,6 +376,7 @@ describe('config failure output never contains values', () => {
     const result = parseConfig({
       ...valid,
       ...enforceEnv(),
+      ...fcmEnv(),
       GOOGLE_SERVICE_ACCOUNT_JSON: json,
       NODE_ENV: 'production',
     });

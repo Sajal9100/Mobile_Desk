@@ -53,6 +53,21 @@ export function enforceEnv(): Record<string, string> {
   };
 }
 
+/** A Firebase service account JSON (the FCM client is mocked in tests, so nothing is signed). */
+export function fcmServiceAccountJson(): string {
+  return JSON.stringify({
+    type: 'service_account',
+    project_id: 'mobiledesk-test',
+    client_email: 'push@mobiledesk-test.iam.gserviceaccount.com',
+    private_key: generateEd25519().privatePem,
+  });
+}
+
+/** `FCM_SERVICE_ACCOUNT_JSON`, which production requires. */
+export function fcmEnv(): Record<string, string> {
+  return { FCM_SERVICE_ACCOUNT_JSON: fcmServiceAccountJson() };
+}
+
 /** A complete, valid environment for `parseConfig` (no server is started from it). */
 export function validEnv(overrides: Record<string, string> = {}): Record<string, string> {
   return {

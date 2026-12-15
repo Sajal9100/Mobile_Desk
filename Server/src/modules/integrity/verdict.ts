@@ -4,15 +4,18 @@ import { z } from 'zod';
 /**
  * Play Integrity, Standard requests (docs/DECISIONS.md, section C).
  *
- * The app asks Play for a token with `requestHash = computeRequestHash(action, nonce, email)`;
+ * The app asks Play for a token with `requestHash = computeRequestHash(action, nonce, binding)`;
  * Google returns it unchanged inside the decoded token. A Standard token has no nonce of its own,
  * so the single-use Redis nonce that is part of the hash is what stops a token from being replayed.
  *
  * Everything here is pure: no network, no Redis, no clock except the `now` argument.
  */
 
-/** Which request the token was made for. It is part of the hash, so a login token cannot register. */
-export type IntegrityAction = 'register' | 'login';
+/**
+ * Which request the token was made for. It is part of the hash, so a login token cannot register
+ * and a registration token cannot register a device.
+ */
+export type IntegrityAction = 'register' | 'login' | 'device_register';
 
 /** Tokens older than this (or from the future by more than this) are rejected. */
 export const MAX_TOKEN_AGE_MS = 120_000;
@@ -21,11 +24,17 @@ export const DEVICE_VERDICT = 'MEETS_DEVICE_INTEGRITY';
 export const APP_VERDICT = 'PLAY_RECOGNIZED';
 
 /**
- * base64url(SHA-256(UTF-8("<action>|<nonce>|<email>"))). `email` is the normalised address (trimmed,
- * lower-cased). Documented in contracts/openapi.yaml with a test vector; the app computes the same.
+ * base64url(SHA-256(UTF-8("<action>|<nonce>|<binding>"))). The binding ties the token to what the
+ * request is about: the normalised email (trimmed, lower-cased) for `register` and `login`, the
+ * signed-in user's id for `device_register`. Documented in contracts/openapi.yaml with test
+ * vectors; the app computes the same.
  */
-export function computeRequestHash(action: IntegrityAction, nonce: string, email: string): string {
-  return createHash('sha256').update(`${action}|${nonce}|${email}`, 'utf8').digest('base64url');
+export function computeRequestHash(
+  action: IntegrityAction,
+  nonce: string,
+  binding: string,
+): string {
+  return createHash('sha256').update(`${action}|${nonce}|${binding}`, 'utf8').digest('base64url');
 }
 
 /** The part of Google's decoded token this server reads. Unknown fields are dropped. */

@@ -40,6 +40,7 @@ model User {
 
   settings      UserSettings?
   refreshTokens RefreshToken[]
+  devices       Device[]
 
   @@map("users")
 }
@@ -56,7 +57,8 @@ enum UserStatus {
 model RefreshToken {
   id        String    @id @default(uuid()) @db.Uuid
   userId    String    @map("user_id") @db.Uuid
-  // Set once the device is registered (Phase 3).
+  // Set once the device is registered (Phase 3): the family then belongs to that device, and
+  // removing the device revokes it.
   deviceId  String?   @map("device_id") @db.Uuid
   familyId  String    @map("family_id") @db.Uuid
   // SHA-256 hex of the raw token.
@@ -67,12 +69,44 @@ model RefreshToken {
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device Device? @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([familyId])
   @@index([userId])
+  @@index([deviceId])
   @@index([expiresAt])
   @@map("refresh_tokens")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: devices
+// ---------------------------------------------------------------------------------------------
+
+// One row per registered phone. A device is never deleted by the API: removing it sets revokedAt
+// (the row is hard-deleted with its user in Phase 6). The id Phase 4 connects by is `publicId`.
+model Device {
+  id         String    @id @default(uuid()) @db.Uuid
+  // 9 random digits chosen by the server (crypto.randomInt). Never derived from a counter, a time,
+  // a phone number or a hardware id. The shape is also enforced by a CHECK constraint in the
+  // migration (Prisma cannot model it).
+  publicId   String    @unique @map("public_id")
+  userId     String    @map("user_id") @db.Uuid
+  name       String
+  model      String?
+  platform   String    @default("android")
+  // Never logged. Unique: one FCM token belongs to one device at a time, so a push can never
+  // reach a second account's row for the same phone.
+  fcmToken   String?   @unique @map("fcm_token")
+  lastSeenAt DateTime? @map("last_seen_at") @db.Timestamptz
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@map("devices")
 }
 
 // Privacy settings. The row is created with the user; the endpoints arrive in Phase 4.
